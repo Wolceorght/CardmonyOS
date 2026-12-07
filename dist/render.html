@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="robots" content="noindex">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Card Renderer</title>
+    <style>
+      html, body{
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+      }
+      /* 渲染宿主移到视口外：不能用 display:none，snapdom 需要真实布局 */
+      #render-host{
+        position: fixed;
+        top: 0;
+        left: -10000px;
+        width: 560px;
+      }
+      #preload{
+        position: absolute;
+        left: -10000px;
+        top: 0;
+        opacity: 0;
+      }
+    </style>
+    <script type="module" crossorigin src="/assets/render-JgQhTKgi.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/CardGenerate-BRuNQ091.js">
+    <link rel="stylesheet" crossorigin href="/assets/CardGenerate-Dr9IoeCr.css">
+  </head>
+  <body>
+    <div id="preload">
+      <span style="font-family: 'AR LisuGB Medium', sans-serif;"></span>
+      <span style="font-family: 'BlizzardGlobal', sans-serif;"></span>
+      <span style="font-family: 'BlizzardGlobal', sans-serif; font-weight: 700;"></span>
+    </div>
+    <div id="render-host"></div>
+  </body>
+</html>

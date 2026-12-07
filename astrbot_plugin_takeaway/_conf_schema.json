@@ -1,0 +1,66 @@
+{
+  "enable_web_search": {
+    "description": "使用 AstrBot 已配置的网页搜索",
+    "type": "bool",
+    "default": true,
+    "hint": "需要先在 AstrBot 的「配置文件 → AI → 能力 → 网页搜索」里启用搜索并填好 Key"
+  },
+  "default_location": {
+    "description": "默认地区/商圈",
+    "type": "string",
+    "default": "",
+    "hint": "用户没有在 order 里说明地点时使用，例如「上海徐汇」"
+  },
+  "max_recommendations": {
+    "description": "最多推荐几个",
+    "type": "int",
+    "default": 5,
+    "slider": {
+      "min": 1,
+      "max": 10,
+      "step": 1
+    }
+  },
+  "cooldown_seconds": {
+    "description": "同一用户冷却时间（秒）",
+    "type": "int",
+    "default": 5,
+    "slider": {
+      "min": 0,
+      "max": 120,
+      "step": 1
+    }
+  },
+  "group_whitelist": {
+    "description": "允许使用的群号白名单",
+    "type": "list",
+    "default": [],
+    "hint": "留空表示不限制"
+  },
+  "send_progress": {
+    "description": "搜索前先发一条提示",
+    "type": "bool",
+    "default": true,
+    "hint": "搜索可能需要 10–60 秒，先提示可以避免用户以为没反应"
+  },
+  "max_steps": {
+    "description": "搜索工具最大调用轮数",
+    "type": "int",
+    "default": 6,
+    "slider": {
+      "min": 1,
+      "max": 20,
+      "step": 1
+    }
+  },
+  "request_timeout": {
+    "description": "整体超时（秒）",
+    "type": "int",
+    "default": 90,
+    "slider": {
+      "min": 10,
+      "max": 300,
+      "step": 5
+    }
+  }
+}

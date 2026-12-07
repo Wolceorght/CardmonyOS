@@ -1,6 +1,10 @@
 <script setup>
   import { ref } from 'vue';
-  import { typeArray, classArray, campArray, rarityArray, keyWordArray } from './array.json';
+  import { parseDraft as parseCardDraft } from './parserBrowser.js';
+
+  const props = defineProps({
+    customEmblems: { type: Array, default: () => [] }
+  });
 
   const name = defineModel("name", {type: String}),
         cost = defineModel("cost", {type: String}),
@@ -15,388 +19,44 @@
         chosen = defineModel("chosen", {type: Object});
 
   const displayingExpl = ref("");
-
-  let nameTemp = "",
-      costTemp = "",
-      attackTemp = "",
-      healthTemp = "",
-      runeTemp = {
-        blood: "",
-        frost: "",
-        unholy: ""
-      },
-      textTemp = "",
-      raceTemp = "",
-      secondRaceTemp = "",
-
-      isEnabledTemp = {
-        secondClass: false,
-        multiClass: false,
-        dragon: false,
-        secondRace: false,
-        mini: false
-      },
-      chosenTemp = {
-        type: "minion",
-        class: "neutral",
-        secondClass: "dk",
-        multiClass: "goons",
-        rarity: "free",
-        banner: "none",
-        emblem: "none"
-      }
-
-  const statRegex = /^\d+(\/\d+){0,2}$/,
-        raceRegex = /^\*/,
-        runeRegex = /^[红蓝绿]+$/,
-        CRTRegex = /^~/;
-
-  //创建匹配 Array 中的所有 name 的正则表达式
-  const classRegex = new RegExp(`(${classArray.map((obj) => obj.name).join("|")})`, "g"), 
-        rarityRegex = new RegExp(`(${rarityArray.map((obj) => obj.name).join("|")})`, "g"),
-        typeRegex = new RegExp(`(${typeArray.map((obj) => obj.name).join("|")})`, "g"),
-        campRegex = new RegExp(`(${campArray.map((obj) => obj.name).join("|")})`, "g");
-
   const draft = ref("");
 
-  function getValByName(name, arr){
-    return arr.find(item => item.name === name).value;
-  }
+  //把解析结果写回表单；未写出的字段恢复默认值
+  function emitCard(card){
+    name.value = card.name;
+    cost.value = card.cost;
+    attack.value = card.attack;
+    health.value = card.health;
+    rune.value.blood = card.rune.blood;
+    rune.value.frost = card.rune.frost;
+    rune.value.unholy = card.rune.unholy;
+    text.value = card.text;
+    race.value = card.race;
+    secondRace.value = card.secondRace;
 
-  /*
-  function strLength(str){ //中文2字符，西文1字符
-    let len = 0;
-    let str1 = str.replace(/<b>/g, "").replace(/<\/b>/g, "").replace(/<i>/g, "").replace(/<\/i>/g, "");
-    for (let i = 0; i < str1.length; i++) {
-      if (str1.charCodeAt(i) > 127) {
-        len += 2;
-      } else {
-        len++;
-      }
-    }
+    isEnabled.value.secondClass = card.isEnabled.secondClass;
+    isEnabled.value.multiClass = card.isEnabled.multiClass;
+    isEnabled.value.dragon = card.isEnabled.dragon;
+    isEnabled.value.secondRace = card.isEnabled.secondRace;
+    isEnabled.value.mini = card.isEnabled.mini;
 
-    return len;
-  }
-  */
-
-  function sliceDraft(str){
-    const tildeIndex = str.indexOf("~"),
-          newLineIndex = str.indexOf("\n");
-    //如果 tilde 的索引小于 newline，说明卡牌名称被省略了
-    //如果第二行不合法，errorAnalysis 会报错
-    if(newLineIndex === -1){ //白板且省略卡牌名称
-      if(tildeIndex === -1){ //错误
-        return ["", ""];
-      }
-      return [str, ""];
-    } else if(tildeIndex < newLineIndex){ 
-      return [
-        str
-          .slice(0, newLineIndex + 1)
-          .trim(),
-        str.slice(newLineIndex + 1)
-      ]
-    } else if(tildeIndex > newLineIndex){
-      const secondIndex = str.indexOf("\n", newLineIndex + 1);
-      if(secondIndex === -1){ //白板
-        return [str, ""];
-      }
-      return [
-        str
-          .slice(0, secondIndex + 1)
-          .trim(),
-        str.slice(secondIndex + 1)
-      ]
-    } 
-    /*
-    let count = 0, index = -1;
-    for(let i = 0; i < str.length; i++){
-      if(str[i] === "\n"){
-        count++;
-        if(count === 2){
-          index = i;
-          break;
-        }
-      }
-    }
-    if(count < 2){
-      return [
-        str
-          .trim()
-          .replace("\n", " "), 
-        ""
-      ];
-    } else{
-      return [
-        str
-          .slice(0, index + 1)
-          .trim()
-          .replace("\n", " "), 
-        str.slice(index + 1)
-      ];
-    }
-    */
-  }
-
-  function dataInit(){
-    nameTemp = "",
-    costTemp = attackTemp = healthTemp = "",
-    runeTemp.blood = runeTemp.frost = runeTemp.unholy = "",
-    textTemp = "",
-    raceTemp = "",
-    secondRaceTemp = "",
-
-    isEnabledTemp.secondClass =
-    isEnabledTemp.multiClass = 
-    isEnabledTemp.dragon = 
-    isEnabledTemp.secondRace =
-    isEnabledTemp.mini = false,
-
-    chosenTemp.type = "minion",
-    chosenTemp.class  = "neutral",
-    chosenTemp.secondClass = "dk",
-    chosenTemp.multiClass = "goons",
-    chosenTemp.rarity = "free",
-    chosenTemp.banner = "none",
-    chosenTemp.emblem = "none";
-  }
-
-  function errorAnalysis(st, ru, na, crt, ra){
-    if(na.length > 12) throw "卡牌名称过长";
-    if(st.length > 3) throw "属性值赘余";
-
-    if(ru.blood + ru.frost + ru.unholy > 3) throw "符文赘余";
-
-    if(!crt.type) throw "缺少卡牌类型";
-    if(crt.class) if(crt.class.length > 2) throw "职业赘余";
-    if(crt.rarity) if(crt.rarity.length > 1) throw "稀有度赘余";
-    if(crt.camp) if(crt.camp.length > 1) throw "多职业赘余";
-
-    if(crt.camp && crt.class) if(crt.class.length > 1) throw "职业赘余";
-
-    switch(crt.type[0]){
-      case "minion":
-        if(st.length > 0 && st.length < 3) throw "缺少属性值";
-        if(ra.length > 2) throw "随从类型赘余";
-        break;
-      case "spell":
-        if(st.length > 1) throw "属性值赘余";
-        if(ra.length > 1) throw "法术派系赘余";
-        break;
-      case "weapon":
-        if(st.length > 0 && st.length < 3) throw "缺少属性值";
-        if(ra.length !== 0) throw "随从类型赘余";
-        break;
-      case "location":
-      case "hero":
-        if(st.length > 2) throw "属性值赘余";
-        if(ra.length !== 0) throw "随从类型赘余";
-        break;
-      case "power":
-        if(st.length > 1) throw "属性值赘余";
-        if(ra.length !== 0) throw "随从类型赘余";
-
-        if(crt.class) throw "职业赘余";
-        if(crt.rarity) throw "稀有度赘余";
-        if(crt.camp) throw "多职业赘余";
-    }
-  };
-
-  function parseFrontMatter(fm){
-    let statData = [],
-        runeData = {
-          blood: 0,
-          frost: 0,
-          unholy: 0
-        },
-        nameData = "",
-        CRTData = {
-          class: "",
-          secondClass: "",
-          camp: "",
-          rarity: "",
-          type: ""
-        },
-        raceData = [];
-
-    const newLineIndex = fm.indexOf("\n");
-    let elseData = "";
-    if(newLineIndex !== -1){
-      nameData = fm.slice(0, newLineIndex + 1).trim();
-      console.log("name:", nameData);
-      elseData = fm.slice(newLineIndex + 1).split(" ");
-    } else{
-      elseData = fm.split(" ");
-    }
-
-    for(let item of elseData){
-      switch(true){
-        case statRegex.test(item): 
-
-          console.log("stat:", item); 
-          statData = item.split("/");
-
-          break;
-        
-        case raceRegex.test(item):
-
-          console.log("race:", item); 
-          raceData = item.replace("*", "").split("/");
-          
-          break;
-        case runeRegex.test(item):
-
-          console.log("rune:", item); 
-          runeData.blood = item.match(/红/g) ? item.match(/红/g).length : 0;
-          runeData.frost = item.match(/蓝/g) ? item.match(/蓝/g).length : 0;
-          runeData.unholy = item.match(/绿/g) ? item.match(/绿/g).length : 0;
-      
-          break;
-        case CRTRegex.test(item): {
-
-          console.log("crt:", item); 
-
-          const className = item.match(classRegex),
-                rarityName = item.match(rarityRegex),
-                typeName = item.match(typeRegex),
-                campName = item.match(campRegex);
-          
-          CRTData.camp = campName ? Array.from(campName, (i) => getValByName(i, campArray)) : null;
-          CRTData.class = className ? Array.from(className, (i) => getValByName(i, classArray)) : null;
-          CRTData.rarity = rarityName ? Array.from(rarityName, (i) => getValByName(i, rarityArray)) : null;
-          CRTData.type = typeName ? Array.from(typeName, (i) => getValByName(i, typeArray)) : null;
-          
-          break;
-        }
-        default:
-          throw "未知参数赘余";
-      }
-    }
-    
-    errorAnalysis(statData, runeData, nameData, CRTData, raceData);
-
-    costTemp = statData[0] || "";
-    switch(statData.length){
-      case 2: 
-        healthTemp = statData[1];
-        break;
-      case 3:
-        attackTemp = statData[1];
-        healthTemp = statData[2];
-        break;
-    }
-
-    runeTemp.blood = (runeData.blood !== 0) ? (runeData.blood + "") : "";
-    runeTemp.frost = (runeData.frost !== 0) ? (runeData.frost + "") : "";
-    runeTemp.unholy = (runeData.unholy) !== 0 ? (runeData.unholy + "") : "";
-
-    raceTemp = raceData[0] || "";
-    if(raceData.length === 2){
-      isEnabledTemp.secondRace = true;
-      secondRaceTemp = raceData[1];
-    }
-
-    nameTemp = nameData;
-
-    if(CRTData.camp){
-      isEnabledTemp.multiClass = true;
-      chosenTemp.multiClass = CRTData.camp[0];
-      chosenTemp.class = CRTData.class ? CRTData.class[0] : "neutral";
-    } else{
-      if(CRTData.class){
-        chosenTemp.class = CRTData.class[0];
-        if(CRTData.class[1]){
-          isEnabledTemp.secondClass = true;
-          chosenTemp.secondClass = CRTData.class[1];
-        }
-      }
-    }
-    if(CRTData.rarity){
-      chosenTemp.rarity = CRTData.rarity[0];
-    }
-    chosenTemp.type= CRTData.type[0];
-
-    console.log("end");
-  }
-
-  function parseCardText(str){
-
-    /*
-    const len = strLength(str);
-    let maxLength;
-    switch(chosenTemp.type){
-      case "minion": 
-        maxLength = 118; break;
-      case "spell":
-      case "weapon": 
-        maxLength = 114; break;
-      case "location":
-        maxLength = 108; break;
-      case "hero":
-        maxLength = 92; break;
-      case "power":
-        maxLength = 84;
-    }
-    if(len > maxLength) throw "TextError";
-    */
-
-    for(let i of keyWordArray){
-      const keyWordRegex = new RegExp(`(${i})`, "g");
-      str = str.replace(keyWordRegex, "<b>$1</b>");
-    }
-    // 匹配一对括号及其内容，内容不能全为数字（法力值消耗），且后面不能跟着冒号（注能、法力渴求）
-    const remarkRegex = /(（(?!\d+）)[^）]*?）(?!：))/g;
-    str = str.replace(remarkRegex, "<i>$1</i>");
-
-    //console.log(str);
-    textTemp = str;
-  }
-
-  function emitResult(){
-    name.value = nameTemp,
-    cost.value = costTemp,
-    attack.value = attackTemp,
-    health.value = healthTemp,
-    rune.value.blood = runeTemp.blood,
-    rune.value.frost = runeTemp.frost,
-    rune.value.unholy = runeTemp.unholy,
-    text.value = textTemp,
-    race.value = raceTemp,
-    secondRace.value = secondRaceTemp;
-
-    isEnabled.value.secondClass = isEnabledTemp.secondClass,
-    isEnabled.value.multiClass = isEnabledTemp.multiClass,
-    isEnabled.value.dragon = isEnabledTemp.dragon,
-    isEnabled.value.secondRace = isEnabledTemp.secondRace,
-    isEnabled.value.mini = isEnabledTemp.mini;
-
-    if(chosen.value.rarity === chosenTemp.rarity){
+    if(chosen.value.rarity === card.chosen.rarity){
       chosen.value.changeWhenRarityRemains = !chosen.value.changeWhenRarityRemains;
     }
-    chosen.value.type = chosenTemp.type,
-    chosen.value.class  = chosenTemp.class,
-    chosen.value.secondClass = chosenTemp.secondClass,
-    chosen.value.multiClass = chosenTemp.multiClass,
-    chosen.value.rarity = chosenTemp.rarity,
-    chosen.value.banner = chosenTemp.banner,
-    chosen.value.emblem = chosenTemp.emblem;
+    chosen.value.type = card.chosen.type;
+    chosen.value.class = card.chosen.class;
+    chosen.value.secondClass = card.chosen.secondClass;
+    chosen.value.multiClass = card.chosen.multiClass;
+    chosen.value.rarity = card.chosen.rarity;
+    chosen.value.banner = card.chosen.banner;
+    chosen.value.emblem = card.chosen.emblem;
   }
 
   function parseDraft(str){
-
-    dataInit();
-    chosenTemp.emblem = chosen.value.emblem;
-
+    let card;
     try{
-      const [frontMatter, cardText] = sliceDraft(str);
-      if(frontMatter || cardText){
-        parseFrontMatter(frontMatter);
-        parseCardText(cardText);
-      } else{
-        throw "缺少卡牌类型";
-      }
+      card = parseCardDraft(str, { customEmblems: props.customEmblems });
     } catch(err){
-      dataInit();
       console.error(err);
       const error = document.querySelector("div.subtitle-box h2 span:last-child");
       error.textContent = err;
@@ -405,9 +65,10 @@
         error.classList.remove("visible");
         error.textContent = "";
       }, 1200);
+      return; //解析失败时保留表单中已有的内容，不回写默认值
     }
 
-    emitResult();
+    emitCard(card);
   }
 
   const isHelpDisplaying = ref(false);
@@ -510,6 +171,12 @@
               符文
               <span class="brackets">]</span>
               <input type="radio" name="expl" value="rune" v-model="displayingExpl">
+            </label>&nbsp;&nbsp;
+            <label>
+              <span class="brackets">[</span>
+              @系列水印
+              <span class="brackets">]</span>
+              <input type="radio" name="expl" value="emblem" v-model="displayingExpl">
             </label>
           </div>
           <div class="explanation" :class="{expanded: displayingExpl === 'stat'}">
@@ -540,7 +207,15 @@
               <li>可以省略</li>
             </ul>
           </div>
-          <p>第二行的各部分可以调换位置，之间以<b>空格</b>分隔。</p>
+          <div class="explanation" id="emblem" :class="{expanded: displayingExpl === 'emblem'}">
+            <ul>
+              <li>以<b>@</b> 开头，后接系列名称，如「<b>@深暗领域</b>」</li>
+              <li>自定义水印填其系列名称；<b>@无</b> 表示无</li>
+              <li>可以省略，省略时为「无」</li>
+            </ul>
+          </div>
+          <p>第二行的各部分可以调换位置，之间以<b>空格</b>分隔（全角空格、制表符亦可）。</p>
+          <p>未写出的项会恢复默认值，因此当某项恰好等于默认值时可以省略。</p>
           <div class="split-line"></div>
           <div class="row">
             <b>剩余行</b><br>
@@ -573,6 +248,8 @@
               <span :class="{chosen: displayingExpl === 'race'}">*亡灵</span>
               <span class="s">•</span>
               <span :class="{chosen: displayingExpl === 'rune'}">蓝绿</span>
+              <span class="s">•</span>
+              <span :class="{chosen: displayingExpl === 'emblem'}">@深暗领域</span>
               <span class="s">↵</span>
             </p>
             <p>

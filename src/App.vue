@@ -3,6 +3,7 @@
   import CardGenerate from './CardGenerate.vue';
   import AdvancedFeature from './AdvancedFeature.vue';
   import { typeArray, classArray, campArray, rarityArray, bannerArray, emblemArray, miniEmblemArray } from './array.json';
+  import { detectBanner } from './parser.js';
 
   const result = ref();
 
@@ -53,8 +54,6 @@
           emblem: "none",
           changeWhenRarityRemains: false
         })
-
-  const textOnly = ref(false);
 
   const isMobile = ref(false),
         isPreviewed = ref(false),
@@ -195,16 +194,7 @@
 
   watch(
     text, newVal => {
-      if(newVal.includes("<b>可交易</b>\n")){
-        chosen.banner = "tradeable";
-      } else if(newVal.includes("<b>锻造：</b>")){
-        chosen.banner = "forge";
-      } else if(newVal.search(/<b>预备[。，]?(?=<\/b>(?:\r?\n|[。，]|$))/) !== -1) {
-        chosen.banner = "prepare";
-      }
-      else{
-        chosen.banner = "none";
-      }
+      chosen.banner = detectBanner(newVal);
     }
   )
 
@@ -808,7 +798,8 @@
                   v-model:race="race"
                   v-model:second-race="secondRace"
                   v-model:is-enabled="isEnabled"
-                  v-model:chosen="chosen">
+                  v-model:chosen="chosen"
+                  :custom-emblems="customEmblems">
       </AdvancedFeature>
     </div>
     <div class="card" :class="{previewed: isPreviewed}">
@@ -830,7 +821,6 @@
           <line x1="405" y1="502" x2="405" y2="470" stroke="#1a69fc" stroke-width="16"></line>
         </g>
       </svg>
-      <div class="text-only-button" @click="textOnly = ! textonly">仅描述</div>
       <CardGenerate :name="name" 
                     :cost="cost" 
                     :attack="attack"
@@ -843,7 +833,6 @@
                     :chosen="chosen"
                     :img-url="imgUrl"
                     :is-previewed="isPreviewed"
-                    :text-only="textOnly"
                     @preview-card-request="previewCard()"
                     ref="result">
       </CardGenerate>
@@ -1326,16 +1315,6 @@
 
   .option.open .toggle-box{
     border-bottom: 1.5px solid var(--harmony-blue) !important;
-  }
-
-  .text-only-button{
-    position:absolute;
-    top: 16px;
-    right: 16px;
-    z-index: 9999;
-    line-height: 1;
-    font-weight: 500;
-    cursor: pointer;
   }
   
   @media (max-width: 1200px) {

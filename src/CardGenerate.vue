@@ -1,6 +1,7 @@
 <script setup>
   import { onMounted, ref, computed, watch } from 'vue';
   import { snapdom } from '@zumer/snapdom';
+  import { fitIllustration } from './illustrationBounds.js';
 
   const props = defineProps({
     name: String,
@@ -16,15 +17,25 @@
     chosen: Object,
 
     imgUrl: String,
-
-    textOnly: Boolean,
     
-    isPreviewed: Boolean
+    isPreviewed: Boolean,
+
+    //由外部驱动渲染（渲染页 / 无头服务），不响应 props 变化自动重绘
+    manual: { type: Boolean, default: false },
+
+    //是否绑定插画拖拽/缩放交互
+    interactive: { type: Boolean, default: true }
   })
   const emit = defineEmits(["previewCardRequest"]);
   emit("previewCardRequest");
 
   const loaded = ref(false);
+  let resolveLoaded;
+  const loadedPromise = new Promise((resolve) => { resolveLoaded = resolve; });
+  function markLoaded(){
+    loaded.value = true;
+    resolveLoaded();
+  }
 
   const f = ref(null),
         t = ref(null),
@@ -56,10 +67,10 @@
 
     //完全加载后再开始绘制 Canvas
     if(document.readyState === "complete"){
-      loaded.value = true;
+      markLoaded();
     } else{
       window.addEventListener("load", () => {
-        loaded.value = true;
+        markLoaded();
       })
     }
 
@@ -74,11 +85,7 @@
   // 防抖处理的绘制函数
   const debouncedDraw = debounce(async () => {
     if(loaded.value && fctx.value !== null && tctx.value !== null){
-      if(props.textOnly){
-        await drawFrame('', '', '', '', '', '', '');
-        await drawTexts('', '', '', '', props.text, '', '', props.chosen);
-      } else {
-        await drawFrame(props.attack, 
+      await drawFrame(props.attack, 
                       props.health, 
                       props.rune, 
                       props.race,
@@ -93,13 +100,12 @@
                       props.race,
                       props.secondRace,
                       props.chosen);
-      }
-      
     }
   }, 200);
 
   watch(  
     [props, loaded], (newVal) => {
+      if(props.manual) return;
       if(oldIsPreviewed === null || oldIsPreviewed === newVal[0].isPreviewed){
         debouncedDraw();
       }
@@ -114,6 +120,7 @@
   watch(
     isTextTooLong, (newVal) => {
       const h2 = document.querySelector("div.text h2");
+      if(!h2) return;
       if(newVal){
         h2.classList.add("error");
         h2.textContent = "卡牌描述过长";
@@ -125,7 +132,7 @@
   )
 
   const illustrating = computed(() => {
-    if(loaded.value && props.imgUrl !== ""){
+    if(!props.manual && loaded.value && props.imgUrl !== ""){
       adjustIllustration(props.imgUrl, props.chosen);
     }
     return "";
@@ -429,12 +436,14 @@
 
   const isDrawingFrame = ref(false);
   async function drawFrame(atk, hp, ru, ra, secRa, ena, cho){
-    if(isDrawingFrame.value){
-      return;
+    //串行化而不是丢弃，避免快速输入时丢帧
+    while(isDrawingFrame.value){
+      await new Promise(resolve => setTimeout(resolve, 16));
     }
     isDrawingFrame.value = true;
 
-    fctx.value.clearRect(0, 0, width.value, height.value);
+    try{
+      fctx.value.clearRect(0, 0, width.value, height.value);
 
     if(cho.type !== "power"){
       
@@ -478,7 +487,12 @@
       }
 
       if(cho.emblem !== "none"){
-        drawEmblem(ra, ena, cho);
+        try{
+          await drawEmblem(ra, ena, cho);
+        } catch(err){
+          if(props.manual) throw err;
+          console.error(err);
+        }
       }
       
       fctx.value.drawImage(await getImg(`${cho.type}-name`), 0, 0);
@@ -542,7 +556,9 @@
       fctx.value.drawImage(await getImg("power-cost"), 0, 0);
     }
 
-    isDrawingFrame.value = false;
+    } finally {
+      isDrawingFrame.value = false;
+    }
   }
 
   function drawStrokedNumber(str, size, x, y){
@@ -876,6 +892,7 @@
     //const svg = document.createElementNS(ns, "svg");
     //const svgText = document.createElementNS(ns, "foreignObject");
 
+    //各类型的最后一档 len 即描述长度上限，与 src/cardSpec.js 的 maxTextLength 保持一致
     const sizeSet = [
       {
         type: "minion",
@@ -1327,13 +1344,15 @@
   }
 
   const isDrawingTexts = ref(false);
-  function drawTexts(na, co, atk, hp, te, ra, secRa, cho){
-    if(isDrawingTexts.value){
-      return;
+  async function drawTexts(na, co, atk, hp, te, ra, secRa, cho){
+    //串行化而不是丢弃，避免快速输入时丢帧
+    while(isDrawingTexts.value){
+      await new Promise(resolve => setTimeout(resolve, 16));
     }
     isDrawingTexts.value = true;
-    
-    tctx.value.clearRect(0, 0, width.value, height.value);
+
+    try{
+      tctx.value.clearRect(0, 0, width.value, height.value);
 
     
     if(co !== ""){
@@ -1367,16 +1386,28 @@
         }
     }
     if(na !== ""){
-      drawStrokedName(na, cho.type);
+      try{
+        await drawStrokedName(na, cho.type);
+      } catch(err){
+        if(props.manual) throw err;
+        console.error(err);
+      }
     }
     if(te !== "" && strLength(te)){
-      drawText(te, cho.type);
+      try{
+        await drawText(te, cho.type);
+      } catch(err){
+        if(props.manual) throw err;
+        console.error(err);
+      }
     }
 
-    isDrawingTexts.value = false;
+    } finally {
+      isDrawingTexts.value = false;
+    }
   }
 
-  function adjustIllustration(url, cho){
+  function adjustIllustration(url, cho, options = {}){
 
     let isDragging = false, // 鼠标
         lastPosition = {x: 0, y: 0},
@@ -1388,22 +1419,32 @@
         endDistance,
 
         offset = {x: 0, y: 0},
-        scale = 1;
+        scale = 1,
+        baseScale = 1;
 
     if(loaded.value){
       ictx.value.clearRect(0, 0, width.value, height.value);
     }
 
     const illu = new Image();
-    illu.onload = () => {
-        offset = {x: (width.value - illu.width) / 2,
-                  y: (height.value - illu.height) / 2
-        }
-        scale = 1;
-        drawIllustration(cho);
-    }
+    const illuLoaded = new Promise((resolve) => {
+      illu.onload = () => {
+          //默认按 cover 对齐到该卡型的显示范围，再水平/垂直居中
+          const fit = fitIllustration(illu.width, illu.height, cho.type);
+          baseScale = fit.scale;
+          offset = {
+            x: options.offsetX !== undefined ? options.offsetX : fit.offsetX,
+            y: options.offsetY !== undefined ? options.offsetY : fit.offsetY
+          };
+          scale = options.scale !== undefined ? options.scale : fit.scale;
+          drawIllustration(cho);
+          resolve(true);
+      }
+      illu.onerror = () => resolve(false);
+    });
     illu.src = url;
 
+    if(props.interactive){
     i.value.style.cursor = "move";
     
     // 鼠标部分
@@ -1438,7 +1479,8 @@
             my = e.clientY - i.value.getBoundingClientRect().top;
 
       const newScale = e.deltaY < 0 ? scale * 1.02 : scale / 1.02;
-      if(newScale < 0.05 || newScale > 5) return;
+      //缩放范围相对于默认对齐比例，避免小图/大图被绝对阈值卡死
+      if(newScale < baseScale * 0.1 || newScale > baseScale * 10) return;
 
       const factor = newScale / scale;
       offset.x = mx - factor * (mx - offset.x);
@@ -1483,7 +1525,7 @@
         endDistance = Math.sqrt(endPosition.x * endPosition.x + endPosition.y * endPosition.y);
         
         const newScale = endDistance / startDistance * scale;
-        if(newScale < 0.1 || newScale > 5) return;
+        if(newScale < baseScale * 0.1 || newScale > baseScale * 10) return;
 
         const factor = newScale / scale;
         offset.x = midPoint.x - factor * (midPoint.x - offset.x);
@@ -1517,6 +1559,7 @@
         isDragging = false;
       }
     })
+    }
 
     function drawIllustration(cho){
       const c1 = document.createElement("canvas"),
@@ -1576,19 +1619,77 @@
       ictx.value.drawImage(c2, 0, 0);
       ictx.value.globalCompositeOperation = "source-over";
     }
+
+    return illuLoaded;
+  }
+
+  //无头渲染用：按给定参数绘制插画，不绑定交互
+  function setIllustration(url, options = {}){
+    return adjustIllustration(url, props.chosen, options);
+  }
+
+  function clearIllustration(){
+    if(ictx.value){
+      ictx.value.clearRect(0, 0, width.value, height.value);
+    }
   }
 
 
-  const saveResult = () => {
+  function composeCanvas(){
     const r = document.createElement("canvas");
-    r.width = 540, r.height = 670;
-    const rctx= r.getContext("2d");
+    r.width = 540;
+    r.height = 670;
+    const rctx = r.getContext("2d");
 
     rctx.drawImage(i.value, 0, 0);
     rctx.drawImage(f.value, 0, 0);
     rctx.drawImage(t.value, 0, 0);
+    return r;
+  }
 
-    r.toBlob((blob) => {
+  function composeDataURL(type = "image/png"){
+    return composeCanvas().toDataURL(type);
+  }
+
+  function composeBlob(type = "image/png"){
+    return new Promise((resolve) => composeCanvas().toBlob(resolve, type));
+  }
+
+  //等待挂载与字体就绪
+  async function whenReady(){
+    await loadedPromise;
+    if(document.fonts && document.fonts.ready){
+      await document.fonts.ready;
+    }
+    return true;
+  }
+
+  //按当前 props 完整重绘一次（供渲染页 / 无头服务调用）
+  async function drawAll(){
+    await whenReady();
+    if(!fctx.value || !tctx.value){
+      throw new Error("画布尚未初始化");
+    }
+    await drawFrame(props.attack,
+                    props.health,
+                    props.rune,
+                    props.race,
+                    props.secondRace,
+                    props.isEnabled,
+                    props.chosen);
+    await drawTexts(props.name,
+                    props.cost,
+                    props.attack,
+                    props.health,
+                    props.text,
+                    props.race,
+                    props.secondRace,
+                    props.chosen);
+    return true;
+  }
+
+  const saveResult = () => {
+    composeBlob().then((blob) => {
       const resultUrl = URL.createObjectURL(blob);
       const link = document.createElement("a");
 
@@ -1600,7 +1701,15 @@
       document.body.removeChild(link);
     })
   }
-  defineExpose({saveResult});
+  defineExpose({
+    saveResult,
+    drawAll,
+    setIllustration,
+    clearIllustration,
+    composeDataURL,
+    composeBlob,
+    whenReady
+  });
 
 </script>
 

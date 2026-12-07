@@ -9,7 +9,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:parser": "node scripts/parser-test.mjs"
   },
   "dependencies": {
     "@zumer/snapdom": "^1.9.11",

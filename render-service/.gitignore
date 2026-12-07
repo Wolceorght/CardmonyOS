@@ -1,0 +1,7 @@
+# 本地运行产物
+node_modules/
+.cache/
+logs/
+*.log
+*.pid
+.env

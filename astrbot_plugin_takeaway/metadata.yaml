@@ -1,0 +1,5 @@
+name: astrbot_plugin_takeaway
+desc: 通过大模型与网页搜索推荐外卖品类和店铺
+version: 0.1.0
+author: CardmonyOS
+repo: https://github.com/Wolceorght/CardmonyOS
