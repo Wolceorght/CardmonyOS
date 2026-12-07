@@ -32,3 +32,7 @@ coverage
 # Python
 __pycache__/
 *.pyc
+
+# local
+*.bat
+render.html
