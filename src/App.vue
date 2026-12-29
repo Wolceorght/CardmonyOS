@@ -1,9 +1,10 @@
 <script setup>
-  import { onMounted, reactive, ref, watch } from 'vue';
+  import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
   import CardGenerate from './CardGenerate.vue';
   import AdvancedFeature from './AdvancedFeature.vue';
   import { typeArray, classArray, campArray, rarityArray, bannerArray, emblemArray, miniEmblemArray } from './array.json';
   import { detectBanner } from './parser.js';
+  import { hashBlob, registerApplyCardHandler, saveCardHistory } from './cardHistory.js';
 
   const result = ref();
 
@@ -59,14 +60,32 @@
         isPreviewed = ref(false),
         customEmblems = ref([]);
 
+  let currentIllustrationBlob = null;
+  let currentIllustrationHash = null;
+  let isApplyingHistory = false;
+  let resizeHandler = null;
+
   onMounted(async () => {
     // 初始化时检测屏幕尺寸
     updateIsMobile();
     // 初始化数据库
     await openDB();
     customEmblems.value = await getCustomEmblems();
+    // 注册历史记录应用回调
+    registerApplyCardHandler(applyHistoryRecord);
     // 添加防抖的 resize 事件监听
-    window.addEventListener("resize", debounce(updateIsMobile, 200));
+    resizeHandler = debounce(updateIsMobile, 200);
+    window.addEventListener("resize", resizeHandler);
+  })
+
+  onBeforeUnmount(() => {
+    registerApplyCardHandler(null);
+    if(resizeHandler){
+      window.removeEventListener("resize", resizeHandler);
+    }
+    if(imgUrl.value){
+      URL.revokeObjectURL(imgUrl.value);
+    }
   })
 
   // 防抖函数
@@ -114,6 +133,16 @@
       for(let i in isOpened){//isEnabled 改变时收起所有下拉选择框
         isOpened[i] = false;
       }
+      if(newVal.secondRace){
+        miniTitle.value = "迷";
+      } else{
+        miniTitle.value = "迷你系列";
+      }
+      if(isApplyingHistory){
+        sec = newVal.secondClass;
+        mul = newVal.multiClass;
+        return;
+      }
       if(newVal.secondClass && !newVal.multiClass){ //使 secondClass 和 multiClass 不能同时为真
         sec = true, mul = false;
       }
@@ -131,33 +160,33 @@
       if(!newVal.secondRace){ //第二种族关闭时将其清空
         secondRace.value = "";
       }
-
-      if(newVal.secondRace){
-        miniTitle.value = "迷";
-      } else{
-        miniTitle.value = "迷你系列";
-      }
     },
     { deep: true }
   )
 
+  function syncTypeLabels(cardType){
+    switch(cardType){
+      case "minion":
+        healthTitle.value = "生命值";
+        raceTitle.value = "随从类型";
+        break;
+      case "spell":
+        raceTitle.value = "法术派系";
+        break;
+      case "weapon":
+      case "location":
+        healthTitle.value = "耐久度";
+        break;
+      case "hero":
+        healthTitle.value = "护甲值";
+        break;
+    }
+  }
+
   watch(
     chosen, newVal => {
-      switch(newVal.type){ 
-        case "minion":
-          //attackTitle = "攻击力",
-          healthTitle.value = "生命值"; 
-          raceTitle.value = "随从类型"; break;
-
-        case "spell":
-          raceTitle.value = "法术派系"; break;
-        case "weapon":
-        case "location":
-          //attackTitle = "攻击力",
-          healthTitle.value = "耐久度"; break;
-        case "hero":
-          healthTitle.value = "护甲值"; break;
-      }
+      syncTypeLabels(newVal.type);
+      if(isApplyingHistory) return;
 
       if(newVal.type !== "minion"){
         isEnabled.secondRace = false;
@@ -194,6 +223,7 @@
 
   watch(
     text, newVal => {
+      if(isApplyingHistory) return;
       chosen.banner = detectBanner(newVal);
     }
   )
@@ -270,27 +300,174 @@
   }
 
   function uploadImage(){
-    URL.revokeObjectURL(imgUrl.value);
-    
-    const file = document.getElementsByName("image")[0].files[0];
-    const imgLbl = document.getElementById("imgLbl");
+    const input = document.getElementsByName("image")[0];
+    const file = input?.files?.[0];
+    if(!file) return;
 
+    if(imgUrl.value){
+      URL.revokeObjectURL(imgUrl.value);
+    }
+
+    const imgLbl = document.getElementById("imgLbl");
     const root = document.documentElement;
     let rootComputed = getComputedStyle(root);
 
-    if(file !== "" && file.type.startsWith("image/")){
+    if(file.type.startsWith("image/")){
+      currentIllustrationBlob = file;
+      currentIllustrationHash = null;
+      result.value?.setPendingIllustrationTransform(null);
       imgUrl.value = URL.createObjectURL(file);
       imageName.value = file.name;
-      imgLbl.style.color = rootComputed.getPropertyValue("--shape-color");
+      if(imgLbl){
+        imgLbl.style.color = rootComputed.getPropertyValue("--shape-color");
+      }
     } else{
+      currentIllustrationBlob = null;
+      currentIllustrationHash = null;
+      imgUrl.value = "";
       imageName.value = "图片无效...";
-      imgLbl.style.color = rootComputed.getPropertyValue("--disabled-color");
+      if(imgLbl){
+        imgLbl.style.color = rootComputed.getPropertyValue("--disabled-color");
+      }
     }
   }
 
   function saveCard(){
     if(result.value){
       result.value.saveResult();
+    }
+  }
+
+  async function handleCardSaved({ thumbnailBlob, illustrationTransform }){
+    try{
+      if(currentIllustrationBlob && !currentIllustrationHash){
+        currentIllustrationHash = await hashBlob(currentIllustrationBlob);
+      }
+      const res = await saveCardHistory({
+        cardData: {
+          name: name.value,
+          cost: cost.value,
+          attack: attack.value,
+          health: health.value,
+          rune: {
+            blood: rune.blood,
+            frost: rune.frost,
+            unholy: rune.unholy
+          },
+          text: text.value,
+          race: race.value,
+          secondRace: secondRace.value,
+          isEnabled: {
+            secondClass: isEnabled.secondClass,
+            multiClass: isEnabled.multiClass,
+            dragon: isEnabled.dragon,
+            secondRace: isEnabled.secondRace,
+            mini: isEnabled.mini,
+            multiTag: isEnabled.multiTag
+          },
+          chosen: {
+            type: chosen.type,
+            class: chosen.class,
+            secondClass: chosen.secondClass,
+            multiClass: chosen.multiClass,
+            rarity: chosen.rarity,
+            banner: chosen.banner,
+            emblem: chosen.emblem
+          }
+        },
+        thumbnailBlob,
+        illustrationBlob: currentIllustrationBlob,
+        illustrationName: currentIllustrationBlob ? imageName.value : "",
+        illustrationHash: currentIllustrationHash,
+        illustrationTransform
+      });
+      if(res && res.status === "full_favorites"){
+        alert("历史记录已全部收藏并达到 100 条上限，请取消部分收藏后再保存新记录");
+      }
+    } catch(err){
+      console.error("保存历史记录失败:", err);
+    }
+  }
+
+  async function applyHistoryRecord(record){
+    if(!record || !record.cardData) return;
+    await refreshCustomEmblems();
+
+    const data = record.cardData;
+    isApplyingHistory = true;
+    try{
+      for(let key in isOpened){
+        isOpened[key] = false;
+      }
+
+      name.value = data.name || "";
+      cost.value = data.cost || "";
+      attack.value = data.attack || "";
+      health.value = data.health || "";
+      rune.blood = data.rune?.blood || "";
+      rune.frost = data.rune?.frost || "";
+      rune.unholy = data.rune?.unholy || "";
+      text.value = data.text || "";
+      race.value = data.race || "";
+      secondRace.value = data.secondRace || "";
+
+      isEnabled.secondClass = Boolean(data.isEnabled?.secondClass);
+      isEnabled.multiClass = Boolean(data.isEnabled?.multiClass);
+      isEnabled.dragon = Boolean(data.isEnabled?.dragon);
+      isEnabled.secondRace = Boolean(data.isEnabled?.secondRace);
+      isEnabled.mini = Boolean(data.isEnabled?.mini);
+      isEnabled.multiTag = data.isEnabled?.multiTag !== undefined ? Boolean(data.isEnabled.multiTag) : true;
+      sec = isEnabled.secondClass;
+      mul = isEnabled.multiClass;
+      miniTitle.value = isEnabled.secondRace ? "迷" : "迷你系列";
+
+      chosen.type = data.chosen?.type || "minion";
+      chosen.class = data.chosen?.class || "neutral";
+      chosen.secondClass = data.chosen?.secondClass || "dk";
+      chosen.multiClass = data.chosen?.multiClass || "none";
+      chosen.rarity = data.chosen?.rarity || "free";
+      chosen.banner = data.chosen?.banner || "none";
+
+      let emblemVal = data.chosen?.emblem ?? "none";
+      if(typeof emblemVal === "number" && !customEmblems.value.some((item) => item.id === emblemVal)){
+        emblemVal = "none";
+      }
+      chosen.emblem = emblemVal;
+      syncTypeLabels(chosen.type);
+
+      const input = document.getElementsByName("image")[0];
+      if(input) input.value = "";
+      if(imgUrl.value){
+        URL.revokeObjectURL(imgUrl.value);
+      }
+
+      const imgLbl = document.getElementById("imgLbl");
+      const rootComputed = getComputedStyle(document.documentElement);
+
+      if(record.illustrationBlob){
+        currentIllustrationBlob = record.illustrationBlob;
+        currentIllustrationHash = record.illustrationHash || null;
+        result.value?.setPendingIllustrationTransform(record.illustrationTransform || null);
+        imgUrl.value = URL.createObjectURL(record.illustrationBlob);
+        imageName.value = record.illustrationName || "已保存插画";
+        if(imgLbl){
+          imgLbl.style.color = rootComputed.getPropertyValue("--shape-color");
+        }
+      } else{
+        currentIllustrationBlob = null;
+        currentIllustrationHash = null;
+        result.value?.setPendingIllustrationTransform(null);
+        imgUrl.value = "";
+        imageName.value = "选择图片...";
+        if(imgLbl){
+          imgLbl.style.color = rootComputed.getPropertyValue("--disabled-color");
+        }
+        result.value?.clearIllustration();
+      }
+
+      await nextTick();
+    } finally {
+      isApplyingHistory = false;
     }
   }
 
@@ -834,6 +1011,7 @@
                     :img-url="imgUrl"
                     :is-previewed="isPreviewed"
                     @preview-card-request="previewCard()"
+                    @card-saved="handleCardSaved"
                     ref="result">
       </CardGenerate>
     </div>

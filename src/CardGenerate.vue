@@ -27,7 +27,7 @@
     //是否绑定插画拖拽/缩放交互
     interactive: { type: Boolean, default: true }
   })
-  const emit = defineEmits(["previewCardRequest"]);
+  const emit = defineEmits(["previewCardRequest", "cardSaved"]);
   emit("previewCardRequest");
 
   const loaded = ref(false);
@@ -93,13 +93,16 @@
     }
 
     //禁用插画图层右键
-    i.value.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
-    })
+    i.value.addEventListener("contextmenu", handleIllustrationContextMenu);
+    if(props.interactive){
+      bindIllustrationListeners();
+    }
   })
 
   onBeforeUnmount(() => {
     document.fonts?.removeEventListener?.("loadingdone", handleFontsLoaded);
+    i.value?.removeEventListener("contextmenu", handleIllustrationContextMenu);
+    unbindIllustrationListeners();
   })
 
   // 精细化分层依赖：编辑卡名/描述/数值内容时不再触发卡框重绘
@@ -203,12 +206,20 @@
     }
   )
 
-  const illustrating = computed(() => {
-    if(!props.manual && loaded.value && props.imgUrl !== ""){
-      adjustIllustration(props.imgUrl, props.chosen);
+  watch(
+    [() => props.imgUrl, () => props.chosen.type, loaded],
+    () => {
+      if(props.manual || !loaded.value) return;
+      if(props.imgUrl !== ""){
+        const options = pendingIllustrationTransform || {};
+        pendingIllustrationTransform = null;
+        adjustIllustration(props.imgUrl, props.chosen, options);
+      } else {
+        pendingIllustrationTransform = null;
+        clearIllustration();
+      }
     }
-    return "";
-  })
+  );
 
   function sortRunes(ru){  //将符文对象输出为数组
     let count = 0, r = {};
@@ -1389,219 +1400,273 @@
     }
   }
 
+  let pendingIllustrationTransform = null;
+  let illuCanvas1 = null;
+  let illuCanvas2 = null;
+
+  const illustrationState = {
+    image: null,
+    url: "",
+    type: "minion",
+    offset: { x: 0, y: 0 },
+    scale: 1,
+    baseScale: 1,
+    loadSeq: 0,
+    isDragging: false,
+    lastPosition: { x: 0, y: 0 },
+    isScaling: false,
+    startPosition: { x: 0, y: 0 },
+    midPoint: { x: 0, y: 0 },
+    startDistance: 0,
+    endDistance: 0
+  };
+
+  function handleIllustrationContextMenu(e){
+    e.preventDefault();
+  }
+
+  function drawIllustration(type = illustrationState.type){
+    if(!ictx.value || !illustrationState.image) return;
+    if(!illuCanvas1){
+      illuCanvas1 = document.createElement("canvas");
+      illuCanvas2 = document.createElement("canvas");
+      illuCanvas1.width = illuCanvas2.width = 540;
+      illuCanvas1.height = illuCanvas2.height = 670;
+    }
+    const w = 540, h = 670;
+    const ctx1 = illuCanvas1.getContext("2d");
+    const ctx2 = illuCanvas2.getContext("2d");
+    ctx1.clearRect(0, 0, w, h);
+    ctx2.clearRect(0, 0, w, h);
+    let path;
+
+    ictx.value.clearRect(0, 0, width.value, height.value);
+
+    ctx1.beginPath();
+    switch(type){
+      case "minion":
+        ctx1.ellipse(271, 243, 163, 117, Math.PI / 2, 0, Math.PI * 2);
+        break;
+      case "spell":
+        path = new Path2D("M121.9695 159.0269c0 0 64.3839-32.3919 149.0294-31.992S419.895 161.9595 419.895 161.9595v178.8886c0 0-39.1902 35.991-150.8956 35.991-100.1083 0-149.9625-33.0584-149.9625-33.0584V159.96L121.9695 159.0269z");
+        break;
+      case "weapon":
+        ctx1.arc(271.5, 244, 132, 0, Math.PI * 2);
+        break;
+      case "location":
+        path = new Path2D("M123.969 129.0344c0 0-20.5282 11.7304-18.9286 41.0564 0 0 23.1942 52.9201 18.9286 73.0484-4.2656 20.1283-18.9286 21.9945-18.9286 21.9945s-2.666 35.5911 3.999 46.9216c0 0 13.5966 39.8567 53.0534 55.986l223.944-1.0664c0 0 36.2576-23.5941 47.988-63.984 0 0 1.0664-1.7329 1.0664-9.9975 0-8.2646 0-26.9266 0-26.9266s-12.1303-6.1318-17.0624-14.9296c-4.7988-8.7978-6.5317-30.5257 11.997-69.9825l5.0654-11.0639c0 0 2.7993-29.1927-19.995-39.99 0 0-31.5921 13.1967-47.988-17.0624 0 0-19.8617-13.33-73.0484-14.9296 0 0-21.8612-34.2581-45.9885-1.0664 0 0-47.988 3.1992-73.9815 15.996C173.9565 113.0384 155.2945 145.1637 123.969 129.0344z");
+        break;
+      case "hero":
+        path = new Path2D("M158.8936 354.8446l-1.0664-117.9705c0 0-3.1992-67.1832 45.9885-107.973s93.1767-34.2581 134.8996 1.0664 42.9226 97.9755 42.9226 97.9755v126.9016H158.8936z");
+        break;
+      case "power":
+        path = new Path2D("M291.927 161.0264c0 0 5.4653-5.4653 9.1977-10.3974 32.1253 12.2636 54.7863 43.4558 54.7863 79.8467 0 47.1882-38.2571 85.4453-85.4453 85.4453s-85.4453-38.2571-85.4453-85.4453c0-35.7244 21.9945-66.3834 53.1867-79.1802 5.4653 3.7324 9.7309 9.7309 9.7309 9.7309H291.927z");
+    }
+    ctx1.fillStyle = "#fff";
+    (type === "minion" || type === "weapon") ?
+      ctx1.fill() :
+      ctx1.fill(path);
+
+    ictx.value.drawImage(illuCanvas1, 0, 0);
+    ictx.value.globalCompositeOperation = "source-in";
+    ictx.value.imageSmoothingQuality = "high";
+
+    ictx.value.save();
+    ictx.value.translate(illustrationState.offset.x, illustrationState.offset.y);
+    ictx.value.scale(illustrationState.scale, illustrationState.scale);
+    ictx.value.drawImage(illustrationState.image, 0, 0);
+    ictx.value.restore();
+
+    ctx2.save();
+    ctx2.fillStyle = "#000";
+    ctx2.fillRect(0, 0, w, h);
+    ctx2.globalCompositeOperation = "destination-out";
+    ctx2.drawImage(illuCanvas1, 0, 0);
+    ctx2.globalCompositeOperation = "source-over";
+    ctx2.shadowColor = "#000";
+    ctx2.shadowBlur = 16;
+    ctx2.drawImage(illuCanvas2, 0, 0);
+    ctx2.restore();
+
+    ictx.value.globalCompositeOperation = "source-atop";
+    ictx.value.drawImage(illuCanvas2, 0, 0);
+    ictx.value.globalCompositeOperation = "source-over";
+  }
+
+  function onIlluMouseDown(e){
+    if(!illustrationState.image) return;
+    illustrationState.isDragging = true;
+    illustrationState.lastPosition = { x: e.clientX, y: e.clientY };
+  }
+
+  function onIlluMouseMove(e){
+    if(!illustrationState.isDragging || !illustrationState.image) return;
+    const dx = e.clientX - illustrationState.lastPosition.x;
+    const dy = e.clientY - illustrationState.lastPosition.y;
+    illustrationState.offset.x += dx;
+    illustrationState.offset.y += dy;
+    illustrationState.lastPosition = { x: e.clientX, y: e.clientY };
+    drawIllustration();
+  }
+
+  function onIlluMouseUpOrLeave(){
+    illustrationState.isDragging = false;
+  }
+
+  function onIlluWheel(e){
+    if(!illustrationState.image) return;
+    e.preventDefault();
+    const rect = i.value.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+
+    const newScale = e.deltaY < 0 ? illustrationState.scale * 1.02 : illustrationState.scale / 1.02;
+    if(newScale < illustrationState.baseScale * 0.1 || newScale > illustrationState.baseScale * 10) return;
+
+    const factor = newScale / illustrationState.scale;
+    illustrationState.offset.x = mx - factor * (mx - illustrationState.offset.x);
+    illustrationState.offset.y = my - factor * (my - illustrationState.offset.y);
+    illustrationState.scale = newScale;
+    drawIllustration();
+  }
+
+  function onIlluTouchStart(e){
+    if(!illustrationState.image) return;
+    if(e.touches.length === 2){
+      illustrationState.isScaling = true;
+      illustrationState.isDragging = false;
+      illustrationState.startPosition.x = Math.abs(e.touches[0].clientX - e.touches[1].clientX);
+      illustrationState.startPosition.y = Math.abs(e.touches[0].clientY - e.touches[1].clientY);
+      illustrationState.startDistance = Math.sqrt(
+        illustrationState.startPosition.x * illustrationState.startPosition.x +
+        illustrationState.startPosition.y * illustrationState.startPosition.y
+      );
+      const rect = i.value.getBoundingClientRect();
+      const tx = [e.touches[0].clientX - rect.left, e.touches[1].clientX - rect.left];
+      const ty = [e.touches[0].clientY - rect.top, e.touches[1].clientY - rect.top];
+      illustrationState.midPoint.x = (tx[0] + tx[1]) / 2;
+      illustrationState.midPoint.y = (ty[0] + ty[1]) / 2;
+    } else if(e.touches.length === 1 && !illustrationState.isScaling){
+      illustrationState.isDragging = true;
+      illustrationState.lastPosition = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+    }
+  }
+
+  function onIlluTouchMove(e){
+    if(!illustrationState.image) return;
+    if(e.touches.length === 2 && illustrationState.isScaling){
+      const endPosition = {
+        x: Math.abs(e.touches[0].clientX - e.touches[1].clientX),
+        y: Math.abs(e.touches[0].clientY - e.touches[1].clientY)
+      };
+      illustrationState.endDistance = Math.sqrt(
+        endPosition.x * endPosition.x + endPosition.y * endPosition.y
+      );
+      if(!illustrationState.startDistance) return;
+      const newScale = (illustrationState.endDistance / illustrationState.startDistance) * illustrationState.scale;
+      if(newScale < illustrationState.baseScale * 0.1 || newScale > illustrationState.baseScale * 10) return;
+
+      const factor = newScale / illustrationState.scale;
+      illustrationState.offset.x = illustrationState.midPoint.x - factor * (illustrationState.midPoint.x - illustrationState.offset.x);
+      illustrationState.offset.y = illustrationState.midPoint.y - factor * (illustrationState.midPoint.y - illustrationState.offset.y);
+      illustrationState.scale = newScale;
+
+      illustrationState.startPosition.x = Math.abs(e.touches[0].clientX - e.touches[1].clientX);
+      illustrationState.startPosition.y = Math.abs(e.touches[0].clientY - e.touches[1].clientY);
+      illustrationState.startDistance = Math.sqrt(
+        illustrationState.startPosition.x * illustrationState.startPosition.x +
+        illustrationState.startPosition.y * illustrationState.startPosition.y
+      );
+      drawIllustration();
+    } else if(e.touches.length === 1 && illustrationState.isDragging){
+      const dx = e.touches[0].clientX - illustrationState.lastPosition.x;
+      const dy = e.touches[0].clientY - illustrationState.lastPosition.y;
+      illustrationState.offset.x += dx;
+      illustrationState.offset.y += dy;
+      illustrationState.lastPosition = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+      drawIllustration();
+    }
+  }
+
+  function onIlluTouchEnd(e){
+    illustrationState.isScaling = false;
+    if(e.touches.length === 1){
+      illustrationState.isDragging = true;
+      illustrationState.lastPosition = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+    } else if(e.touches.length === 0){
+      illustrationState.isDragging = false;
+    }
+  }
+
+  function bindIllustrationListeners(){
+    const el = i.value;
+    if(!el) return;
+    el.addEventListener("mousedown", onIlluMouseDown);
+    el.addEventListener("mousemove", onIlluMouseMove);
+    el.addEventListener("mouseup", onIlluMouseUpOrLeave);
+    el.addEventListener("mouseleave", onIlluMouseUpOrLeave);
+    el.addEventListener("wheel", onIlluWheel, { passive: false });
+    el.addEventListener("touchstart", onIlluTouchStart);
+    el.addEventListener("touchmove", onIlluTouchMove);
+    el.addEventListener("touchend", onIlluTouchEnd);
+  }
+
+  function unbindIllustrationListeners(){
+    const el = i.value;
+    if(!el) return;
+    el.removeEventListener("mousedown", onIlluMouseDown);
+    el.removeEventListener("mousemove", onIlluMouseMove);
+    el.removeEventListener("mouseup", onIlluMouseUpOrLeave);
+    el.removeEventListener("mouseleave", onIlluMouseUpOrLeave);
+    el.removeEventListener("wheel", onIlluWheel);
+    el.removeEventListener("touchstart", onIlluTouchStart);
+    el.removeEventListener("touchmove", onIlluTouchMove);
+    el.removeEventListener("touchend", onIlluTouchEnd);
+  }
+
+  function applyLoadedIllustration(illu, url, type, options = {}){
+    const fit = fitIllustration(illu.width, illu.height, type);
+    illustrationState.image = illu;
+    illustrationState.url = url;
+    illustrationState.type = type;
+    illustrationState.baseScale = fit.scale;
+    illustrationState.offset = {
+      x: options.offsetX !== undefined ? options.offsetX : fit.offsetX,
+      y: options.offsetY !== undefined ? options.offsetY : fit.offsetY
+    };
+    illustrationState.scale = options.scale !== undefined ? options.scale : fit.scale;
+    if(props.interactive && i.value){
+      i.value.style.cursor = "move";
+    }
+    drawIllustration(type);
+  }
+
   function adjustIllustration(url, cho, options = {}){
+    const seq = ++illustrationState.loadSeq;
+    const type = cho.type;
 
-    let isDragging = false, // 鼠标
-        lastPosition = {x: 0, y: 0},
+    if(illustrationState.image && illustrationState.url === url){
+      applyLoadedIllustration(illustrationState.image, url, type, options);
+      return Promise.resolve(true);
+    }
 
-        isScaling = false, // 触控
-        startPosition = {x: 0, y: 0},
-        midPoint = {x: 0, y: 0},
-        startDistance,
-        endDistance,
-
-        offset = {x: 0, y: 0},
-        scale = 1,
-        baseScale = 1;
-
-    if(loaded.value){
+    if(loaded.value && ictx.value){
       ictx.value.clearRect(0, 0, width.value, height.value);
     }
 
     const illu = new Image();
     const illuLoaded = new Promise((resolve) => {
       illu.onload = () => {
-          //默认按 cover 对齐到该卡型的显示范围，再水平/垂直居中
-          const fit = fitIllustration(illu.width, illu.height, cho.type);
-          baseScale = fit.scale;
-          offset = {
-            x: options.offsetX !== undefined ? options.offsetX : fit.offsetX,
-            y: options.offsetY !== undefined ? options.offsetY : fit.offsetY
-          };
-          scale = options.scale !== undefined ? options.scale : fit.scale;
-          drawIllustration(cho);
-          resolve(true);
-      }
+        if(seq !== illustrationState.loadSeq){
+          resolve(false);
+          return;
+        }
+        applyLoadedIllustration(illu, url, type, options);
+        resolve(true);
+      };
       illu.onerror = () => resolve(false);
     });
     illu.src = url;
-
-    if(props.interactive){
-    i.value.style.cursor = "move";
-    
-    // 鼠标部分
-    i.value.addEventListener("mousedown", (e) => {
-      isDragging = true;
-      lastPosition = {x: e.clientX, y: e.clientY};
-    })
-
-    i.value.addEventListener("mousemove", (e) => {
-      if(isDragging){
-        const dx = e.clientX - lastPosition.x,
-              dy = e.clientY - lastPosition.y;
-        offset.x += dx;
-        offset.y += dy;
-        lastPosition = {x: e.clientX, y: e.clientY};
-
-        drawIllustration(cho);
-      }
-    })
-
-    i.value.addEventListener("mouseup", () => {
-      isDragging = false;
-    })
-
-    i.value.addEventListener("mouseleave", () => {
-      isDragging = false;
-    })
-
-    i.value.addEventListener("wheel", (e) => {
-      e.preventDefault();
-      const mx = e.clientX - i.value.getBoundingClientRect().left,
-            my = e.clientY - i.value.getBoundingClientRect().top;
-
-      const newScale = e.deltaY < 0 ? scale * 1.02 : scale / 1.02;
-      //缩放范围相对于默认对齐比例，避免小图/大图被绝对阈值卡死
-      if(newScale < baseScale * 0.1 || newScale > baseScale * 10) return;
-
-      const factor = newScale / scale;
-      offset.x = mx - factor * (mx - offset.x);
-      offset.y = my - factor * (my - offset.y);
-      scale = newScale;
-
-      drawIllustration(cho);
-    })
-
-    // 触控部分
-    i.value.addEventListener("touchstart", (e) => {
-      if(e.touches.length === 2){
-        isScaling = true;
-        isDragging = false;
-        startPosition.x = Math.abs(e.touches[0].clientX - e.touches[1].clientX);
-        startPosition.y = Math.abs(e.touches[0].clientY - e.touches[1].clientY);
-        startDistance = Math.sqrt(startPosition.x * startPosition.x + startPosition.y * startPosition.y);
-        
-        const tx = [
-          e.touches[0].clientX - i.value.getBoundingClientRect().left,
-          e.touches[1].clientX - i.value.getBoundingClientRect().left,
-        ],
-        ty = [
-          e.touches[0].clientY - i.value.getBoundingClientRect().top,
-          e.touches[1].clientY - i.value.getBoundingClientRect().top,
-        ]
-        
-        midPoint.x = (tx[0] + tx[1]) / 2;
-        midPoint.y = (ty[0] + ty[1]) / 2;
-      } else if(e.touches.length === 1 && !isScaling){
-        isDragging = true;
-        lastPosition = {x: e.touches[0].clientX, y: e.touches[0].clientY};
-      }
-    })
-
-    i.value.addEventListener("touchmove", (e) => {
-      if(e.touches.length === 2 && isScaling){
-        const endPosition = {
-          x: Math.abs(e.touches[0].clientX - e.touches[1].clientX),
-          y: Math.abs(e.touches[0].clientY - e.touches[1].clientY)
-        }
-        endDistance = Math.sqrt(endPosition.x * endPosition.x + endPosition.y * endPosition.y);
-        
-        const newScale = endDistance / startDistance * scale;
-        if(newScale < baseScale * 0.1 || newScale > baseScale * 10) return;
-
-        const factor = newScale / scale;
-        offset.x = midPoint.x - factor * (midPoint.x - offset.x);
-        offset.y = midPoint.y - factor * (midPoint.y - offset.y);
-        scale = newScale;
-
-        startPosition.x = Math.abs(e.touches[0].clientX - e.touches[1].clientX);
-        startPosition.y = Math.abs(e.touches[0].clientY - e.touches[1].clientY);
-        startDistance = Math.sqrt(startPosition.x * startPosition.x + startPosition.y * startPosition.y);
-
-        drawIllustration(cho);
-
-      } else if(e.touches.length === 1 && isDragging){
-        const dx = e.touches[0].clientX - lastPosition.x,
-              dy = e.touches[0].clientY - lastPosition.y;
-        offset.x += dx;
-        offset.y += dy;
-        lastPosition = {x: e.touches[0].clientX, y: e.touches[0].clientY};
-
-        drawIllustration(cho);
-      }
-    })
-
-    i.value.addEventListener("touchend", (e) => {
-      isScaling = false;
-
-      if(e.touches.length === 1){
-        isDragging = true;
-        lastPosition = {x: e.touches[0].clientX, y: e.touches[0].clientY};
-      } else if(e.touches.length === 0){
-        isDragging = false;
-      }
-    })
-    }
-
-    function drawIllustration(cho){
-      const c1 = document.createElement("canvas"),
-            c2 = document.createElement("canvas");
-      const w = c1.width = c2.width = 540, h = c1.height = c2.height = 670;
-      const ctx1 = c1.getContext("2d"), 
-            ctx2 = c2.getContext("2d");
-      let path;
-
-      ictx.value.clearRect(0, 0, width.value, height.value);
-      
-      ctx1.beginPath();
-      switch(cho.type){
-        case "minion":
-          ctx1.ellipse(271, 243, 163, 117, Math.PI / 2, 0, Math.PI * 2);
-          break;
-        case "spell":
-          path = new Path2D("M121.9695 159.0269c0 0 64.3839-32.3919 149.0294-31.992S419.895 161.9595 419.895 161.9595v178.8886c0 0-39.1902 35.991-150.8956 35.991-100.1083 0-149.9625-33.0584-149.9625-33.0584V159.96L121.9695 159.0269z");
-          break;
-        case "weapon":
-          ctx1.arc(271.5, 244, 132, 0, Math.PI * 2);
-          break;
-        case "location":
-          path = new Path2D("M123.969 129.0344c0 0-20.5282 11.7304-18.9286 41.0564 0 0 23.1942 52.9201 18.9286 73.0484-4.2656 20.1283-18.9286 21.9945-18.9286 21.9945s-2.666 35.5911 3.999 46.9216c0 0 13.5966 39.8567 53.0534 55.986l223.944-1.0664c0 0 36.2576-23.5941 47.988-63.984 0 0 1.0664-1.7329 1.0664-9.9975 0-8.2646 0-26.9266 0-26.9266s-12.1303-6.1318-17.0624-14.9296c-4.7988-8.7978-6.5317-30.5257 11.997-69.9825l5.0654-11.0639c0 0 2.7993-29.1927-19.995-39.99 0 0-31.5921 13.1967-47.988-17.0624 0 0-19.8617-13.33-73.0484-14.9296 0 0-21.8612-34.2581-45.9885-1.0664 0 0-47.988 3.1992-73.9815 15.996C173.9565 113.0384 155.2945 145.1637 123.969 129.0344z");
-          break;
-        case "hero":
-          path = new Path2D("M158.8936 354.8446l-1.0664-117.9705c0 0-3.1992-67.1832 45.9885-107.973s93.1767-34.2581 134.8996 1.0664 42.9226 97.9755 42.9226 97.9755v126.9016H158.8936z");
-          break;
-        case "power":
-          path = new Path2D("M291.927 161.0264c0 0 5.4653-5.4653 9.1977-10.3974 32.1253 12.2636 54.7863 43.4558 54.7863 79.8467 0 47.1882-38.2571 85.4453-85.4453 85.4453s-85.4453-38.2571-85.4453-85.4453c0-35.7244 21.9945-66.3834 53.1867-79.1802 5.4653 3.7324 9.7309 9.7309 9.7309 9.7309H291.927z");
-      }
-      ctx1.fillStyle = "#fff";
-      (cho.type === "minion" || cho.type === "weapon") ? 
-        ctx1.fill() : 
-        ctx1.fill(path);
-
-      ictx.value.drawImage(c1, 0, 0);
-      ictx.value.globalCompositeOperation = "source-in";
-      ictx.value.imageSmoothingQuality = "high";
-
-      ictx.value.save();
-      ictx.value.translate(offset.x, offset.y);
-      ictx.value.scale(scale, scale);
-      ictx.value.drawImage(illu, 0, 0);
-      ictx.value.restore();
-
-      ctx2.fillStyle = "#000";
-      ctx2.fillRect(0, 0, w, h);
-      ctx2.globalCompositeOperation = "destination-out";
-      ctx2.drawImage(c1, 0, 0);
-      ctx2.globalCompositeOperation = "source-over";
-      ctx2.shadowColor = "#000";
-      ctx2.shadowBlur = 16;
-      ctx2.drawImage(c2, 0, 0);
-      
-      ictx.value.globalCompositeOperation = "source-atop";
-      ictx.value.drawImage(c2, 0, 0);
-      ictx.value.globalCompositeOperation = "source-over";
-    }
-
     return illuLoaded;
   }
 
@@ -1611,9 +1676,30 @@
   }
 
   function clearIllustration(){
+    illustrationState.loadSeq++;
+    illustrationState.image = null;
+    illustrationState.url = "";
+    illustrationState.isDragging = false;
+    illustrationState.isScaling = false;
+    if(i.value){
+      i.value.style.cursor = "";
+    }
     if(ictx.value){
       ictx.value.clearRect(0, 0, width.value, height.value);
     }
+  }
+
+  function getIllustrationState(){
+    if(!illustrationState.image) return null;
+    return {
+      offsetX: illustrationState.offset.x,
+      offsetY: illustrationState.offset.y,
+      scale: illustrationState.scale
+    };
+  }
+
+  function setPendingIllustrationTransform(transform){
+    pendingIllustrationTransform = transform ? { ...transform } : null;
   }
 
 
@@ -1710,6 +1796,18 @@
     return true;
   }
 
+  async function createThumbnailBlob(exportCanvas){
+    const thumb = document.createElement("canvas");
+    thumb.width = 270;
+    thumb.height = 335;
+    const ctx = thumb.getContext("2d");
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(exportCanvas, 0, 0, thumb.width, thumb.height);
+    const webp = await new Promise((resolve) => thumb.toBlob(resolve, "image/webp", 0.85));
+    if(webp) return webp;
+    return await new Promise((resolve) => thumb.toBlob(resolve, "image/png"));
+  }
+
   const saveResult = async () => {
     if(isSaving.value) return;
     isSaving.value = true;
@@ -1728,6 +1826,16 @@
       link.click();
       document.body.removeChild(link);
       setTimeout(() => URL.revokeObjectURL(resultUrl), 1000);
+
+      try{
+        const thumbnailBlob = await createThumbnailBlob(exportCanvas);
+        emit("cardSaved", {
+          thumbnailBlob,
+          illustrationTransform: getIllustrationState()
+        });
+      } catch(err){
+        console.error("生成历史记录缩略图失败:", err);
+      }
     } finally {
       isSaving.value = false;
     }
@@ -1737,6 +1845,8 @@
     drawAll,
     setIllustration,
     clearIllustration,
+    getIllustrationState,
+    setPendingIllustrationTransform,
     composeDataURL,
     composeBlob,
     whenReady
@@ -1753,7 +1863,6 @@
       <div ref="nameOverlayRef" class="overlay-slot"></div>
       <div ref="textOverlayRef" class="overlay-slot"></div>
     </div>
-    <div>{{ illustrating }}</div>
     <div id="test"></div>
   </div>
   <div id="back-button"

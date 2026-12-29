@@ -1,6 +1,7 @@
 <script setup>
-import { onBeforeMount, ref } from 'vue';
+import { onBeforeMount, onBeforeUnmount, onMounted, ref } from 'vue';
 import { versionInfo } from './log.json';
+import sponsorQr from './assets/sponsor-qr.jpg';
   
   onBeforeMount(() => {
     versionInfo.reverse();
@@ -42,6 +43,35 @@ import { versionInfo } from './log.json';
       document.body.style.overflow = "auto";
     }
   }
+  const isSponsorDisplaying = ref(false);
+  const hasOpenedSponsor = ref(false);
+  function displaySponsor(){
+    const container = document.getElementById("sponsor-container");
+    isSponsorDisplaying.value = !isSponsorDisplaying.value;
+    if(isSponsorDisplaying.value){
+      hasOpenedSponsor.value = true;
+      container.style.maxHeight = "100dvh";
+      document.body.style.overflow = "hidden";
+    } else{
+      container.style.maxHeight = "0";
+      document.body.style.overflow = "auto";
+    }
+  }
+
+  function handleKeydown(e){
+    if(e.key !== "Escape") return;
+    if(isSponsorDisplaying.value) displaySponsor();
+    else if(isAboutDisplaying.value) displayAbout();
+    else if(isVersionLogDisplaying.value) displayVersionLog();
+  }
+
+  onMounted(() => {
+    window.addEventListener("keydown", handleKeydown);
+  })
+
+  onBeforeUnmount(() => {
+    window.removeEventListener("keydown", handleKeydown);
+  })
 </script>
 
 <template>
@@ -57,6 +87,10 @@ import { versionInfo } from './log.json';
 
       <a id="about" @click="displayAbout()">
         关于本站
+      </a>
+      <span class="vertical-bar">|</span>
+      <a id="sponsor" @click="displaySponsor()">
+        赞助本站
       </a>
       <span class="vertical-bar">|</span>
       <a href="https://keshu.space/">
@@ -123,6 +157,43 @@ import { versionInfo } from './log.json';
       
     </div>
     <div id="about-back-button" @click="displayAbout()">
+      返回
+    </div>
+  </div>
+
+  <div id="sponsor-container">
+    <div id="sponsor-box">
+      <div id="sponsor-frame">
+        <svg width="32" height="32" style="position: absolute; top: -16px; left: -16px" xmlns="http://www.w3.org/2000/svg">
+          <line x1="0" y1="0" x2="32" y2="0" stroke="#1a69fc" stroke-width="16"></line>
+          <line x1="0" y1="0" x2="0" y2="32" stroke="#1a69fc" stroke-width="16"></line>
+        </svg>
+        <svg width="32" height="32" style="position: absolute; top: -16px; right: -16px" xmlns="http://www.w3.org/2000/svg">
+          <line x1="0" y1="0" x2="32" y2="0" stroke="#1a69fc" stroke-width="16"></line>
+          <line x1="32" y1="0" x2="32" y2="32" stroke="#1a69fc" stroke-width="16"></line>
+        </svg>
+        <svg width="32" height="32" style="position: absolute; bottom: -16px; left: -16px" xmlns="http://www.w3.org/2000/svg">
+          <line x1="0" y1="0" x2="0" y2="32" stroke="#1a69fc" stroke-width="16"></line>
+          <line x1="0" y1="32" x2="32" y2="32" stroke="#1a69fc" stroke-width="16"></line>
+        </svg>
+        <svg width="32" height="32" style="position: absolute; bottom: -16px; right: -16px" xmlns="http://www.w3.org/2000/svg">
+          <line x1="32" y1="0" x2="32" y2="32" stroke="#1a69fc" stroke-width="16"></line>
+          <line x1="0" y1="32" x2="32" y2="32" stroke="#1a69fc" stroke-width="16"></line>
+        </svg>
+      </div>
+      <div id="sponsor-title">
+        赞助本站
+      </div>
+      <div id="sponsor-content">
+        <div id="sponsor-qr-card">
+          <img v-if="hasOpenedSponsor" id="sponsor-qr" :src="sponsorQr" alt="微信赞赏码">
+        </div>
+        <div id="sponsor-desc">
+          微信扫一扫赞赏支持本站，感谢支持
+        </div>
+      </div>
+    </div>
+    <div id="sponsor-back-button" @click="displaySponsor()">
       返回
     </div>
   </div>
@@ -227,7 +298,7 @@ import { versionInfo } from './log.json';
     color: var(--shape-color);
   }
 
-  #ver-container, #about-container{
+  #ver-container, #about-container, #sponsor-container{
     width: 100%;
     height: 100dvh;
     max-height: 0;
@@ -240,7 +311,7 @@ import { versionInfo } from './log.json';
     transition: max-height .5s ease;
   }
 
-  #ver-box, #about-box{
+  #ver-box, #about-box, #sponsor-box{
     width: 1200px;
     height: 70%;
     margin: 6.75em auto 4em auto;
@@ -254,7 +325,7 @@ import { versionInfo } from './log.json';
   }
 
   
-  #ver-frame, #about-frame{
+  #ver-frame, #about-frame, #sponsor-frame{
     width: inherit;
     height: inherit;
     position: absolute;
@@ -262,11 +333,41 @@ import { versionInfo } from './log.json';
     transform: translate(-2em, -2em);
   }
 
-  #ver-title, #about-title{
+  #ver-title, #about-title, #sponsor-title{
     width: fit-content;
     margin-bottom: 2em;
     font-size: 3em;
     font-weight: 500;
+  }
+
+  #sponsor-content{
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1.5em;
+    padding-top: .5em;
+  }
+
+  #sponsor-qr-card{
+    background-color: #ffffff;
+    padding: 16px;
+    box-sizing: border-box;
+  }
+
+  #sponsor-qr{
+    display: block;
+    width: min(300px, 68vw);
+    height: auto;
+    border-radius: 8px;
+  }
+
+  #sponsor-desc{
+    font-size: 1.25em;
+    font-weight: 300;
+    line-height: 1.5;
+    text-align: center;
+    color: var(--disabled-color);
   }
 
   #ver-list{
@@ -334,7 +435,7 @@ import { versionInfo } from './log.json';
     margin: 4em auto 0 auto;
   }
 
-  #back-button, #about-back-button{
+  #back-button, #about-back-button, #sponsor-back-button{
     width: 5em;
     margin: 0 auto;
     display: flex;
@@ -349,16 +450,16 @@ import { versionInfo } from './log.json';
     cursor: pointer;
     user-select: none;
   }  
-  #back-button:active, #about-back-button:active{
+  #back-button:active, #about-back-button:active, #sponsor-back-button:active{
     background-color: var(--hover-color);
     color: var(--shape-color);
   }
 
-  #back-button, #about-back-button{
+  #back-button, #about-back-button, #sponsor-back-button{
     border-bottom: 1.5px solid var(--border-color);
     transition: all .2s ease;
   }
-  #back-button:active, #about-back-button:active{
+  #back-button:active, #about-back-button:active, #sponsor-back-button:active{
     border-bottom: 1.5px solid var(--harmony-blue);
   }
 
@@ -377,18 +478,18 @@ import { versionInfo } from './log.json';
       padding: 0;
     }
 
-    #back-button, #about-back-button{
+    #back-button, #about-back-button, #sponsor-back-button{
       width: calc(100% - 2em);
       margin: 0 1em;
     }
 
-    #ver-box, #about-box{
+    #ver-box, #about-box, #sponsor-box{
       width: 100%;
       margin: 4em auto;
       max-width: 750px;
     }
 
-    #ver-frame, #about-frame{
+    #ver-frame, #about-frame, #sponsor-frame{
       display: none;
     }
 
@@ -410,7 +511,7 @@ import { versionInfo } from './log.json';
       color: var(--shape-color);
     }
 
-    #back-button:hover, #about-back-button:hover{
+    #back-button:hover, #about-back-button:hover, #sponsor-back-button:hover{
       background-color: var(--hover-color);
       color: var(--shape-color);
     }
@@ -435,7 +536,7 @@ import { versionInfo } from './log.json';
       background-color: transparent;
     }
 
-    #about:hover{
+    #about:hover, #sponsor:hover{
       cursor: pointer;
     }
   }

@@ -341,12 +341,9 @@ function addEmblemToDB(name, imgBlob){
 
 <style scoped>
   #custom-button-container{
-    width: 100%;
     overflow: hidden;
   }
   #custom-button-box{
-    margin: .5em auto 1em auto;
-    padding-left: 2.5em;
     box-sizing: border-box;
     font-weight: 500;
     text-align: left;
@@ -358,10 +355,6 @@ function addEmblemToDB(name, imgBlob){
   #custom-button{
     cursor: pointer;
     transition: all .2s ease;
-  }
-  #custom-button::after{
-    content: " New";
-    color: var(--harmony-blue);
   }
 
   #custom-container{
@@ -581,13 +574,6 @@ function addEmblemToDB(name, imgBlob){
   }
 
   @media (max-width: 1200px) {
-    #custom-button-box{
-      margin-bottom: 0;
-      width: 100%;
-      max-width: 750px;
-      padding: 0;
-    }
-
     #back-button{
       width: calc(100% - 2em);
       margin: 0 1em;
