@@ -308,7 +308,7 @@ function addEmblemToDB(name, imgBlob){
             <div class="example-box">
               <div style="margin-top: 2em; text-align: center;">
                 <h2>示例</h2>
-                <img src="@/assets/img/custom-emblem-example.png">
+                <img src="@/assets/img/custom-emblem-example.webp">
               </div>
               
               <div v-if="emblemImgUrl" style="margin-top: 2em; text-align: center;">

@@ -1,7 +1,8 @@
 <script setup>
-  import { onMounted, ref, computed, watch } from 'vue';
+  import { onMounted, onBeforeUnmount, ref, computed, watch } from 'vue';
   import { snapdom } from '@zumer/snapdom';
   import { fitIllustration } from './illustrationBounds.js';
+  import { strLength } from './cardSpec.js';
 
   const props = defineProps({
     name: String,
@@ -44,15 +45,31 @@
         tctx = ref(null),
         ictx = ref(null),
         width = ref(''),
-        height = ref('');
-  
-  // 防抖函数
-  function debounce(func, wait) {
-    let timeout;
-    return function() {
-      clearTimeout(timeout);
-      timeout = setTimeout(() => func.apply(this, arguments), wait);
-    };
+        height = ref(''),
+        nameOverlayRef = ref(null),
+        textOverlayRef = ref(null),
+        hiddenRef = ref(null);
+
+  const isTextTooLong = ref(false);
+  const isSaving = ref(false);
+
+  // 最新优先（Latest-Wins）渲染代号，作废过期的异步渲染，彻底杜绝旧帧覆盖/文字重叠
+  let frameRenderToken = 0;
+  let textRenderToken = 0;
+  let pendingFramePromise = null;
+  let svgPathSeq = 0;
+
+  function handleFontsLoaded(){
+    if(props.manual || !loaded.value || !tctx.value) return;
+    drawStatsAndRace(props.cost, props.attack, props.health, props.race, props.secondRace, props.chosen);
+    renderLiveText();
+  }
+
+  // Canvas 2D 不会自动触发 unicode-range 字体分片下载，按需为数值/种族文本显式加载对应分片
+  function ensureCanvasFontLoaded(text){
+    if(!text || !document.fonts || !document.fonts.load) return;
+    if(document.fonts.check("34px 'AR LisuGB Medium'", text)) return;
+    document.fonts.load("34px 'AR LisuGB Medium'", text).catch(() => {});
   }
 
   onMounted(() => {
@@ -65,13 +82,14 @@
     width.value = f.value.width;
     height.value = f.value.height;
 
-    //完全加载后再开始绘制 Canvas
-    if(document.readyState === "complete"){
-      markLoaded();
-    } else{
-      window.addEventListener("load", () => {
-        markLoaded();
-      })
+    // 挂载后立即开始渐进式渲染，不再等待 window.load 阻塞首屏
+    markLoaded();
+
+    // 预热数字分片（约十几 KB），并监听后续按需加载完成的字体分片以刷新 Canvas 与文本居中
+    if(document.fonts){
+      document.fonts.addEventListener?.("loadingdone", handleFontsLoaded);
+      document.fonts.load?.("114px 'AR LisuGB Medium'", "0123456789").catch(() => {});
+      document.fonts.ready?.then(handleFontsLoaded);
     }
 
     //禁用插画图层右键
@@ -80,43 +98,97 @@
     })
   })
 
-  let oldIsPreviewed = null;
-  
-  // 防抖处理的绘制函数
-  const debouncedDraw = debounce(async () => {
-    if(loaded.value && fctx.value !== null && tctx.value !== null){
-      await drawFrame(props.attack, 
-                      props.health, 
-                      props.rune, 
-                      props.race,
-                      props.secondRace, 
-                      props.isEnabled, 
-                      props.chosen);
-      await drawTexts(props.name, 
-                      props.cost, 
-                      props.attack, 
-                      props.health,
-                      props.text,
-                      props.race,
-                      props.secondRace,
-                      props.chosen);
-    }
-  }, 200);
+  onBeforeUnmount(() => {
+    document.fonts?.removeEventListener?.("loadingdone", handleFontsLoaded);
+  })
 
-  watch(  
-    [props, loaded], (newVal) => {
-      if(props.manual) return;
-      if(oldIsPreviewed === null || oldIsPreviewed === newVal[0].isPreviewed){
-        debouncedDraw();
-      }
-      oldIsPreviewed = newVal[0].isPreviewed;
-    },
-    {
-      deep: true
+  // 精细化分层依赖：编辑卡名/描述/数值内容时不再触发卡框重绘
+  const frameKey = computed(() => {
+    const cho = props.chosen || {};
+    const ena = props.isEnabled || {};
+    const ru = props.rune || {};
+    return JSON.stringify([
+      cho.type,
+      cho.class,
+      cho.secondClass,
+      cho.multiClass,
+      cho.rarity,
+      cho.banner,
+      cho.emblem,
+      Boolean(ena.secondClass),
+      Boolean(ena.multiClass),
+      Boolean(ena.dragon),
+      Boolean(ena.multiTag),
+      Boolean(ena.mini),
+      props.attack !== "",
+      props.health !== "",
+      props.race !== "",
+      props.secondRace !== "",
+      ru.blood || "",
+      ru.frost || "",
+      ru.unholy || ""
+    ]);
+  });
+
+  const statsRaceKey = computed(() => {
+    const cho = props.chosen || {};
+    return JSON.stringify([
+      cho.type,
+      props.cost,
+      props.attack,
+      props.health,
+      props.race,
+      props.secondRace
+    ]);
+  });
+
+  watch(
+    [frameKey, loaded],
+    () => {
+      if(props.manual || !loaded.value || !fctx.value) return;
+      pendingFramePromise = drawFrame(
+        props.attack,
+        props.health,
+        props.rune,
+        props.race,
+        props.secondRace,
+        props.isEnabled,
+        props.chosen
+      );
     }
   );
 
-  const isTextTooLong = ref(false);
+  watch(
+    [statsRaceKey, loaded],
+    () => {
+      if(props.manual || !loaded.value || !tctx.value) return;
+      drawStatsAndRace(
+        props.cost,
+        props.attack,
+        props.health,
+        props.race,
+        props.secondRace,
+        props.chosen
+      );
+    }
+  );
+
+  watch(
+    [() => props.name, () => props.chosen.type, loaded],
+    () => {
+      if(props.manual || !loaded.value) return;
+      renderLiveName();
+    }
+  );
+
+  watch(
+    [() => props.text, () => props.chosen.type, loaded],
+    () => {
+      if(props.manual || !loaded.value) return;
+      renderLiveText();
+    }
+  );
+
   watch(
     isTextTooLong, (newVal) => {
       const h2 = document.querySelector("div.text h2");
@@ -138,20 +210,6 @@
     return "";
   })
 
-  function strLength(str){ //中文2字符，西文1字符
-    let len = 0;
-    let str1 = str.replace(/<b>/g, "").replace(/<\/b>/g, "").replace(/<i>/g, "").replace(/<\/i>/g, "");
-    for (let i = 0; i < str1.length; i++) {
-      if (str1.charCodeAt(i) > 127) {
-        len += 2;
-      } else {
-        len++;
-      }
-    }
-
-    return len;
-  }
-
   function sortRunes(ru){  //将符文对象输出为数组
     let count = 0, r = {};
     for(let i in ru){
@@ -170,63 +228,53 @@
     return result;
   }
 
-  /*
-  for(let path in imgModule){
-    let imgName = path.match(/([^/]*?)\.[^/.]+$/)[1]; //提取文件名以便后续引用
-    let imgElement = new Image();
-    imgElement.src = imgModule[path].default;
-
-    img.value.push({
-      name: imgName,
-      element: imgElement
-    })
+  //导入图片（WebP 格式 + Map 索引实现 O(1) 查找）
+  const imgModule = import.meta.glob("@/assets/img/*.webp");
+  const imgLoaderMap = new Map();
+  for(const path in imgModule){
+    const match = path.match(/([^/]*?)\.[^/.]+$/);
+    if(match){
+      imgLoaderMap.set(match[1], imgModule[path]);
+    }
   }
-    */
-  //导入图片
-  const imgModule = import.meta.glob("@/assets/img/*.png");
-  const img = ref([]);
-  const imgLoadingPromises = {};
+  const imgCache = new Map();
+  const imgLoadingPromises = new Map();
 
   async function getImg(val){
-    // 检查是否已加载
-    const loadedImg = img.value.find((obj) => obj.name === val);
-    if(loadedImg){
-      return loadedImg.element;
+    if(imgCache.has(val)){
+      return imgCache.get(val);
     }
 
-    // 检查是否正在加载
-    if(imgLoadingPromises[val]){
-      return imgLoadingPromises[val];
+    if(imgLoadingPromises.has(val)){
+      return imgLoadingPromises.get(val);
     }
 
-    // 开始加载
-    imgLoadingPromises[val] = (async () => {
-      for(let path in imgModule){
-        let imgName = path.match(/([^/]*?)\.[^/.]+$/)[1];
-        if(imgName === val){
-          let imgElement = new Image();
-          const module = await imgModule[path]();
-          const imgUrl = module.default;
+    const loader = imgLoaderMap.get(val);
+    if(!loader){
+      throw new Error(`Image asset not found: ${val}`);
+    }
 
-          await new Promise((resolve, reject) => {
-            imgElement.onload = resolve;
-            imgElement.onerror = reject;
-            imgElement.src = imgUrl;
-          });
+    const promise = (async () => {
+      try{
+        const imgElement = new Image();
+        const module = await loader();
+        const imgUrl = module.default;
 
-          img.value.push({
-            name: imgName,
-            element: imgElement
-          });
-          
-          // 清除加载中标记
-          delete imgLoadingPromises[val];
-          return imgElement;
-        }
+        await new Promise((resolve, reject) => {
+          imgElement.onload = resolve;
+          imgElement.onerror = reject;
+          imgElement.src = imgUrl;
+        });
+
+        imgCache.set(val, imgElement);
+        return imgElement;
+      } finally {
+        imgLoadingPromises.delete(val);
       }
     })();
 
-    return imgLoadingPromises[val];
+    imgLoadingPromises.set(val, promise);
+    return promise;
   }
 
   // 从 IndexedDB 获取自定义 emblem
@@ -274,25 +322,43 @@
     });
   }
 
-  async function drawEmblem(ra, ena, cho){
-    const c1 = document.createElement("canvas"),
-          c2 = document.createElement("canvas");
-    const w = c1.width = c2.width = 540, h = c1.height = c2.height = 670;
-    const ctx1 = c1.getContext("2d"),
-          ctx2 = c2.getContext("2d");
+  // 复用离屏画布减少水印混合时的临时分配
+  let emblemCanvas1 = null,
+      emblemCanvas2 = null,
+      emblemCtx1 = null,
+      emblemCtx2 = null;
+
+  function ensureEmblemCanvases(){
+    if(!emblemCanvas1){
+      emblemCanvas1 = document.createElement("canvas");
+      emblemCanvas2 = document.createElement("canvas");
+      emblemCanvas1.width = emblemCanvas2.width = 540;
+      emblemCanvas1.height = emblemCanvas2.height = 670;
+      emblemCtx1 = emblemCanvas1.getContext("2d");
+      emblemCtx2 = emblemCanvas2.getContext("2d");
+    }
+  }
+
+  async function loadEmblemImage(ena, cho){
+    if(!isNaN(parseInt(cho.emblem))){
+      return await getCustomEmblem(cho.emblem);
+    }
+    return ena.mini ? await getImg(`emblem-${cho.emblem}-mini`) : await getImg(`emblem-${cho.emblem}`);
+  }
+
+  function drawEmblemImage(emblem, ra, cho){
+    ensureEmblemCanvases();
+    const w = 540, h = 670;
+    const c1 = emblemCanvas1, c2 = emblemCanvas2;
+    const ctx1 = emblemCtx1, ctx2 = emblemCtx2;
+
+    ctx1.globalCompositeOperation = "source-over";
+    ctx1.clearRect(0, 0, w, h);
+    ctx2.globalCompositeOperation = "source-over";
+    ctx2.clearRect(0, 0, w, h);
 
     let y = (ra !== "" && (cho.type === "minion" || cho.type === "spell")) ? -10 : 0;
     let dx, dy, scale;
-
-    // 检查是否是自定义 emblem（id 是数字）
-    let emblem;
-    if (!isNaN(parseInt(cho.emblem))) {
-      // 自定义 emblem
-      emblem = await getCustomEmblem(cho.emblem);
-    } else {
-      // 默认 emblem
-      emblem = ena.mini ? await getImg(`emblem-${cho.emblem}-mini`) : await getImg(`emblem-${cho.emblem}`);
-    }
 
     switch(cho.type){
       case "minion":
@@ -434,130 +500,159 @@
     }
   }
 
-  const isDrawingFrame = ref(false);
   async function drawFrame(atk, hp, ru, ra, secRa, ena, cho){
-    //串行化而不是丢弃，避免快速输入时丢帧
-    while(isDrawingFrame.value){
-      await new Promise(resolve => setTimeout(resolve, 16));
-    }
-    isDrawingFrame.value = true;
+    const token = ++frameRenderToken;
 
-    try{
-      fctx.value.clearRect(0, 0, width.value, height.value);
+    // 收集本次绘制所需的所有素材，并行加载后再原子性绘制，避免串行等待与闪烁
+    const ops = [];
+    const assetKeys = new Set();
+    const addAsset = (key, x = 0, y = 0, shadow = false) => {
+      assetKeys.add(key);
+      ops.push({ kind: "img", key, x, y, shadow });
+    };
 
+    let hasEmblem = false;
     if(cho.type !== "power"){
-      
       if(ena.secondClass){
-        fctx.value.drawImage(await getImg(`${cho.type}-left-${cho.class}`), 0, 0);
-        fctx.value.drawImage(await getImg(`${cho.type}-right-${cho.secondClass}`), 0, 0);
+        addAsset(`${cho.type}-left-${cho.class}`);
+        addAsset(`${cho.type}-right-${cho.secondClass}`);
       } else{
-        fctx.value.drawImage(await getImg(`${cho.type}-${cho.class}`), 0, 0);
+        addAsset(`${cho.type}-${cho.class}`);
       }
 
       if(cho.type === "location"){
-        fctx.value.drawImage(await getImg("location-border"), 0, 0);
+        addAsset("location-border");
       }
-      
+
       if(ena.dragon){
-        fctx.value.drawImage(await getImg(`${cho.type}-dragon`), 0, 0);
+        addAsset(`${cho.type}-dragon`);
       }
 
       if(ena.multiClass){
         if(ena.multiTag){
-          fctx.value.drawImage(await getImg("multi-class"), 0, 0);
+          addAsset("multi-class");
         }
         if(cho.multiClass !== "none"){
-          fctx.value.drawImage(await getImg(`camp-${cho.multiClass}`), 0, 0);
+          addAsset(`camp-${cho.multiClass}`);
         }
       }
 
-      fctx.value.drawImage(await getImg(`${cho.type}-text`), 0, 0);
+      addAsset(`${cho.type}-text`);
 
       if(cho.type === "minion" || cho.type === "spell"){
         if(ra !== "" && secRa !== ""){
-          fctx.value.drawImage(await getImg(`minion-second-race`), 0, 0);
+          addAsset("minion-second-race");
         } else if(ra !== "" || secRa !== ""){
-          fctx.value.drawImage(await getImg(`${cho.type}-race`), 0, 0);
+          addAsset(`${cho.type}-race`);
         }
       }
-      
+
       if(cho.rarity !== "free"){
-        fctx.value.drawImage(await getImg(`${cho.type}-ra-base`), 0, 0);
-        fctx.value.drawImage(await getImg(`${cho.type}-ra-${cho.rarity}`), 0, 0);
+        addAsset(`${cho.type}-ra-base`);
+        addAsset(`${cho.type}-ra-${cho.rarity}`);
       }
 
       if(cho.emblem !== "none"){
-        try{
-          await drawEmblem(ra, ena, cho);
-        } catch(err){
-          if(props.manual) throw err;
-          console.error(err);
-        }
-      }
-      
-      fctx.value.drawImage(await getImg(`${cho.type}-name`), 0, 0);
-      
-      if(cho.banner !== "none"){
-        if(cho.type === "location"){
-          fctx.value.drawImage(await getImg(`ba-${cho.banner}`), 0, 8)
-        } else{
-          fctx.value.drawImage(await getImg(`ba-${cho.banner}`), 0, 0)
-        }
+        hasEmblem = true;
+        ops.push({ kind: "emblem" });
       }
 
-      
-      let runes = sortRunes(ru), completed = 0;
+      addAsset(`${cho.type}-name`);
+
+      if(cho.banner !== "none"){
+        addAsset(`ba-${cho.banner}`, 0, cho.type === "location" ? 8 : 0);
+      }
+
+      const runes = sortRunes(ru);
+      let completed = 0;
       if(runes[3] > 0 && runes[3] <= 3){
-        fctx.value.drawImage(await getImg("ru-base"),0, 0);
-        for(let obj of runes){
-          for(let i = 0; i < obj.value; i++){
-            switch(runes[3]){
-              case 1:
-              case 2:
-                fctx.value.drawImage(await getImg(`ru-${obj.key}-${completed + i + 1}`), 0, 0);
-                break;
-              case 3:
-                fctx.value.drawImage(await getImg(`ru-${obj.key}-${completed + i + 1}-3`), 0, 0);
-                break;
+        addAsset("ru-base");
+        for(const obj of runes){
+          if(typeof obj !== "object") continue;
+          for(let k = 0; k < obj.value; k++){
+            if(runes[3] === 3){
+              addAsset(`ru-${obj.key}-${completed + k + 1}-3`);
+            } else{
+              addAsset(`ru-${obj.key}-${completed + k + 1}`);
             }
           }
           completed += obj.value;
         }
       }
-      
+
       if(cho.type === "location"){
-        fctx.value.shadowBlur = 6;
-        fctx.value.shadowColor = "rgba(0, 0, 0, 0.3";
-        fctx.value.shadowOffsetX = 6;
-        fctx.value.shadowOffsetY = 6;
-        fctx.value.drawImage(await getImg("cost"), 0, 8);
-        
-        fctx.value.shadowColor = "transparent";
+        addAsset("cost", 0, 8, true);
       } else{
-        fctx.value.drawImage(await getImg("cost"), 0, 0);
+        addAsset("cost", 0, 0, false);
       }
 
-      if(atk !== '' && (cho.type === "minion" || cho.type === "weapon")){
-        fctx.value.drawImage(await getImg(`${cho.type}-atk`), 0, 0);
+      if(atk !== "" && (cho.type === "minion" || cho.type === "weapon")){
+        addAsset(`${cho.type}-atk`);
       }
-      if(hp !== ''){
+      if(hp !== ""){
         switch(cho.type){
           case "minion":
-            fctx.value.drawImage(await getImg(`minion-hp`), 0, 0); break;
+            addAsset("minion-hp"); break;
           case "weapon":
           case "location":
-            fctx.value.drawImage(await getImg(`weapon-hp`), 0, 0); break;
+            addAsset("weapon-hp"); break;
           case "hero":
-            fctx.value.drawImage(await getImg(`hero-hp`), 0, 0);
+            addAsset("hero-hp"); break;
         }
       }
     } else if(cho.type === "power"){
-      fctx.value.drawImage(await getImg("power-base"), 0, 0);
-      fctx.value.drawImage(await getImg("power-cost"), 0, 0);
+      addAsset("power-base");
+      addAsset("power-cost");
     }
 
-    } finally {
-      isDrawingFrame.value = false;
+    const keysArray = Array.from(assetKeys);
+    const emblemPromise = hasEmblem
+      ? loadEmblemImage(ena, cho).catch((err) => {
+          if(props.manual) throw err;
+          console.error(err);
+          return null;
+        })
+      : Promise.resolve(null);
+
+    const [loadedImages, emblemImg] = await Promise.all([
+      Promise.all(keysArray.map((key) => getImg(key))),
+      emblemPromise
+    ]);
+
+    // 若已有更新的绘制任务，丢弃当前过期结果
+    if(token !== frameRenderToken || !fctx.value){
+      return;
+    }
+
+    const imgMap = new Map();
+    for(let idx = 0; idx < keysArray.length; idx++){
+      imgMap.set(keysArray[idx], loadedImages[idx]);
+    }
+
+    fctx.value.clearRect(0, 0, width.value, height.value);
+
+    for(const op of ops){
+      if(op.kind === "emblem"){
+        if(emblemImg){
+          drawEmblemImage(emblemImg, ra, cho);
+        }
+      } else{
+        const asset = imgMap.get(op.key);
+        if(!asset) continue;
+        if(op.shadow){
+          fctx.value.shadowBlur = 6;
+          fctx.value.shadowColor = "rgba(0, 0, 0, 0.3)";
+          fctx.value.shadowOffsetX = 6;
+          fctx.value.shadowOffsetY = 6;
+          fctx.value.drawImage(asset, op.x, op.y);
+          fctx.value.shadowColor = "transparent";
+          fctx.value.shadowBlur = 0;
+          fctx.value.shadowOffsetX = 0;
+          fctx.value.shadowOffsetY = 0;
+        } else{
+          fctx.value.drawImage(asset, op.x, op.y);
+        }
+      }
     }
   }
 
@@ -612,7 +707,7 @@
     */
   }
 
-  async function drawStrokedName(str, type){
+  function buildNameSpec(str, type){
     const ns = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(ns, "svg");
     const svgPath = document.createElementNS(ns, "path");
@@ -622,11 +717,12 @@
 
     const nameBox = document.createElement("div");
     const transformBox = document.createElement("div");
+    const pathId = `card-name-path-${++svgPathSeq}`;
     
     let size = 36, x, y, w, h, dy1, dy2;
     let nameLength = strLength(str);
     
-    svgPath.setAttribute("id", "path");
+    svgPath.setAttribute("id", pathId);
     svgPath.setAttribute("visibility", "hidden");
 
     switch(type){
@@ -644,7 +740,7 @@
         const userAgent = navigator.userAgent;
         if(userAgent.indexOf("Safari") !== -1 && userAgent.indexOf("Chrome") === -1 && userAgent.indexOf("Edge") === -1){
           transformBox.setAttribute("style", "transform-style: preserve-3d; transform: perspective(100px) rotateX(3deg) rotateY(-1deg) skewX(5deg)");
-          nameBox.setAttribute("style", "transform: perspective(100px)");
+          nameBox.style.transform = "perspective(100px)";
         }
 
         svgPath.setAttribute("d", "M -165.0601 15.4342 c 0 0 27.869 12.5645 96.9358 -5.684 c 61.5273 -16.1543 118.6117 -20.1929 140.2876 -20.1929 c 21.5413 0 63.0082 3.1411 87.7807 20.1929");
@@ -738,9 +834,9 @@
         svgText.setAttribute("stroke-width", "5.5");
     }
 
-    for(let i = 0; i < nameLength; i++){
-      if(i < 18) continue;
-      else if(i < 22){
+    for(let idx = 0; idx < nameLength; idx++){
+      if(idx < 18) continue;
+      else if(idx < 22){
         size *= .935;
         y -= dy1;
       } else{
@@ -748,6 +844,10 @@
         y -= dy2;
       }
     }
+
+    svg.style.display = "block";
+    nameBox.style.width = `${w}px`;
+    nameBox.style.height = `${h}px`;
 
     svgText.setAttribute("text-anchor", "middle");
     svgText.setAttribute("font-family", "AR LisuGB Medium");
@@ -758,7 +858,7 @@
     svgText.setAttribute("stroke-linejoin", "round");
     svgText.setAttribute("paint-order", "stroke");
     
-    svgTextPath.setAttribute("href", "#path");
+    svgTextPath.setAttribute("href", `#${pathId}`);
     svgTextPath.setAttribute("startOffset", "50%");
 
     svgTextPath.appendChild(svgTextNode);
@@ -768,251 +868,138 @@
     transformBox.appendChild(svg);
     nameBox.appendChild(transformBox);
 
-    const hidden = document.getElementById("hidden");
-    hidden.appendChild(nameBox);
-
-    const nameCanvas = await snapdom.toCanvas(nameBox, {
-      width: w,
-      height: h,
-      dpr: 1,
-      embedFonts: true,
-      excludeFonts: {
-        families: ["Inter", "BlizzardGlobal"]
-      }
-    });
-    tctx.value.drawImage(nameCanvas, x, y);
-    hidden.removeChild(nameBox);
-
-    /*
-    const c1 = document.createElement("canvas"),
-          c2 = document.createElement("canvas");
-    const ctx1 = c1.getContext("2d"),
-          ctx2 = c2.getContext("2d");
-    c1.width = c2.width = w, c1.height = c2.height = h;
-    
-    const svgStr1 = new XMLSerializer().serializeToString(svg);
-    const v1 = await Canvg.from(ctx1, svgStr1);
-    await v1.render();
-
-    svgText.setAttribute("stroke-width", "0");
-
-    const svgStr2 = new XMLSerializer().serializeToString(svg);
-    const v2 = await Canvg.from(ctx2, svgStr2);
-    await v2.render();
-    
-    ctx1.drawImage(c2, 0, 0);
-
-    c1.style.setProperty("transform", "perspective(100px) rotateX(3deg) rotateY(-1deg)");
-    const c1Box = document.createElement("div");
-    const hidden = document.getElementById("hidden");
-    c1Box.appendChild(c1);
-    hidden.appendChild(c1Box); 
-
-    const nameCanvas = await snapdom.toCanvas(c1Box, {
-      width: w,
-      height: h,
-      dpr: 1
-    });
-    tctx.value.drawImage(nameCanvas, x, y);
-    
-    hidden.removeChild(c1Box);
-    */
-
-    /* // html2canvas solution
-    const box = document.getElementById("box"); 
-    box.style.setProperty("zoom", "1"); 
-
-    html2canvas(c1, {
-      backgroundColor: null,
-      width: w,
-      height: h,
-      x: 0,
-      y: 0,
-      scale: 1
-    }).then((nameCanvas) => {
-      tctx.value.drawImage(nameCanvas, x, y);
-    })
-
-    box.style.setProperty("zoom", ".75");
-    */
-    
-    /* // XMLSerializer solution
-    const svgStr = new XMLSerializer().serializeToString(svg);
-    const svgBlob = new Blob([svgStr], {type: "image/svg+xml;charset=utf-8"});
-    const svgURL = URL.createObjectURL(svgBlob);
-
-    const svgImg = new Image();
-    svgImg.onload = () => {
-      test.appendChild(svgImg);
-      tctx.value.drawImage(svgImg, x, y);
-      URL.revokeObjectURL(svgURL);
-    }
-    svgImg.src = svgURL;
-    */
+    return { node: nameBox, x, y, w, h };
   }
 
-  async function drawText(te, type){
+  // 编辑态实时渲染弧形卡名（纯 DOM/SVG，< 1ms）
+  function renderLiveName(){
+    const slot = nameOverlayRef.value;
+    if(!slot) return;
+    slot.replaceChildren();
+    if(!props.name) return;
 
-    isTextTooLong.value = false;
+    const spec = buildNameSpec(props.name, props.chosen.type);
+    slot.style.left = `${spec.x}px`;
+    slot.style.top = `${spec.y}px`;
+    slot.style.width = `${spec.w}px`;
+    slot.style.height = `${spec.h}px`;
+    slot.appendChild(spec.node);
+  }
 
-    //const ns = "http://www.w3.org/2000/svg";
+  // 导出态按需光栅化弧形卡名（在 zoom:1 的 #hidden 容器内执行，保证 1:1 尺寸且无 DOM 残留）
+  async function rasterizeNameToCanvas(str, type){
+    if(!str) return null;
+    if(document.fonts && document.fonts.load){
+      await document.fonts.load("36px 'AR LisuGB Medium'", str).catch(() => {});
+    }
+    const hidden = hiddenRef.value || document.getElementById("hidden");
+    const spec = buildNameSpec(str, type);
+    hidden.appendChild(spec.node);
+    try{
+      const canvas = await snapdom.toCanvas(spec.node, {
+        width: spec.w,
+        height: spec.h,
+        dpr: 1,
+        cache: "disabled",
+        embedFonts: true,
+        excludeFonts: {
+          families: ["Inter", "BlizzardGlobal"]
+        }
+      });
+      return { canvas, x: spec.x, y: spec.y };
+    } finally {
+      spec.node.remove();
+    }
+  }
+
+  // 各类型的最后一档 len 即描述长度上限，与 src/cardSpec.js 的 maxTextLength 保持一致
+  const TEXT_SIZE_SET = {
+    minion: [
+      { len: 50, size: 30.5 },
+      { len: 70, size: 27.5 },
+      { len: 90, size: 24 },
+      { len: 118, size: 22.5 }
+    ],
+    spell: [
+      { len: 44, size: 30.5 },
+      { len: 68, size: 26.5 },
+      { len: 74, size: 24 },
+      { len: 82, size: 22.5 },
+      { len: 114, size: 21.5 }
+    ],
+    weapon: [
+      { len: 44, size: 30.5 },
+      { len: 68, size: 26.5 },
+      { len: 74, size: 24 },
+      { len: 82, size: 22.5 },
+      { len: 114, size: 21.5 }
+    ],
+    location: [
+      { len: 44, size: 30.5 },
+      { len: 48, size: 27.5 },
+      { len: 62, size: 26.5 },
+      { len: 70, size: 24 },
+      { len: 78, size: 22.5 },
+      { len: 108, size: 21 }
+    ],
+    hero: [
+      { len: 44, size: 30.5 },
+      { len: 64, size: 27.5 },
+      { len: 76, size: 24 },
+      { len: 92, size: 22.5 }
+    ],
+    power: [
+      { len: 44, size: 29.5 },
+      { len: 60, size: 26.5 },
+      { len: 72, size: 23 },
+      { len: 84, size: 21 }
+    ]
+  };
+
+  function buildTextSpec(te, type){
+    const len = strLength(te);
+    const chosenSize = TEXT_SIZE_SET[type];
+    if(!chosenSize) return null;
+
+    let sizeIndex = -1;
+    for(let idx = 0; idx < chosenSize.length; idx++){
+      if(len <= chosenSize[idx].len){
+        sizeIndex = idx;
+        break;
+      }
+    }
+    if(sizeIndex === -1){
+      return null;
+    }
+
     const leftShape = document.createElement("div");
     const rightShape = document.createElement("div");
-    let size, color, x, y, w, h;
-
-    const len = strLength(te);
-
     const textBox = document.createElement("div");
     const textContent = document.createElement("p");
     textContent.innerHTML = te;
 
-    textContent.style.fontWeight = "400";
+    let color = type === "weapon" ? "#ddd" : (type === "power" ? "#000" : "#1e1710");
+    let x, y, w, h;
 
-    const boldText = textContent.querySelectorAll("b");
-    if(type === "weapon"){
-      color = "#ddd";
-    } else{
-      color = "#1e1710";
-    }
-    boldText.forEach(element => {
-      /*
-      let strokeWidth = ".05em";
-      element.style.textShadow = `0 0 ${strokeWidth} ${color},
-                                  0 0 ${strokeWidth} ${color}`;
-      */
-      element.style.fontWeight = "bold";
-    })
-    
     textBox.style.overflow = "hidden";
     textBox.style.textAlign = "center";
+    textContent.style.margin = "0";
+    textContent.style.fontWeight = "400";
     textContent.style.fontFamily = "BlizzardGlobal";
     textContent.style.letterSpacing = ".01em";
     textContent.style.lineBreak = "strict";
-
-    //const svg = document.createElementNS(ns, "svg");
-    //const svgText = document.createElementNS(ns, "foreignObject");
-
-    //各类型的最后一档 len 即描述长度上限，与 src/cardSpec.js 的 maxTextLength 保持一致
-    const sizeSet = [
-      {
-        type: "minion",
-        set: [
-          {
-            len: 50, size: 30.5
-          },{
-            len: 70, size: 27.5
-          },{
-            len: 90, size: 24
-          },{
-            len: 118, size: 22.5
-          }
-        ]
-      },{
-        type: "spell",
-        set: [
-          {
-            len: 44, size: 30.5
-          },{
-            len: 68, size: 26.5
-          },{
-            len: 74, size: 24
-          },{
-            len: 82, size: 22.5
-          },{
-            len: 114, size: 21.5
-          }
-        ]
-      },{
-        type: "weapon",
-        set: [
-          {
-            len: 44, size: 30.5
-          },{
-            len: 68, size: 26.5
-          },{
-            len: 74, size: 24
-          },{
-            len: 82, size: 22.5
-          },{
-            len: 114, size: 21.5
-          }
-        ]
-      },{
-        type: "location",
-        set: [
-          {
-            len: 44, size: 30.5
-          },{
-            len: 48, size: 27.5
-          },{
-            len: 62, size: 26.5
-          },{
-            len: 70, size: 24
-          },{
-            len: 78, size: 22.5
-          },{
-            len: 108, size: 21
-          }
-        ]
-      },{
-        type: "hero",
-        set: [
-          {
-            len: 44, size: 30.5
-          },{
-            len: 64, size: 27.5
-          },{
-            len: 76, size: 24
-          },{
-            len: 92, size: 22.5
-          }
-        ]
-      },{
-        type: "power",
-        set: [
-          {
-            len: 44, size: 29.5
-          },{
-            len: 60, size: 26.5
-          },{
-            len: 72, size: 23
-          },{
-            len: 84, size: 21
-          }
-        ]
-      }
-    ];
-
-    const chosenSize = sizeSet.find((item) => item.type === type).set;
-
-    let nextIndex = null, isMin = false;
-    for(let i = 0; i < chosenSize.length; i++){
-      if(len <= chosenSize[i].len){
-        size = chosenSize[i].size;
-        if(chosenSize[i + 1]){
-          nextIndex = i + 1; //存储小一号尺寸用于适应换行
-        } else{
-          isMin = true;
-          nextIndex = i;
-        }
-        break;
-      }
-    }
-    if(!nextIndex){ //超出范围，nextIndex 没有被赋值
-      isTextTooLong.value = true;
-      return;
-    }
-
-    textContent.style.fontSize = size + "px";
     textContent.style.color = color;
     textContent.style.whiteSpace = "pre-wrap";
     textContent.style.lineHeight = "1.13";
+    textContent.style.fontSize = chosenSize[sizeIndex].size + "px";
+
+    const boldText = textContent.querySelectorAll("b");
     boldText.forEach(element => {
+      element.style.fontWeight = "bold";
       element.style.lineHeight = "inherit";
-    })
+    });
 
     switch(type){
-      
       case "minion":
         x = 121, y = 454, w = 300, h = 128;
 
@@ -1022,17 +1009,12 @@
         leftShape.style.width = "128px";
         leftShape.style.height = "128px";
         leftShape.style.float = "left";
-        //leftShape.style.backgroundColor = "#000";
-        //leftShape.style.clipPath = "circle(50px at 0px 135px)"
         leftShape.style.shapeOutside = "circle(50px at 0px 135px)";
 
         rightShape.style.width = "128px";
         rightShape.style.height = "128px";
         rightShape.style.float = "right";
-        //rightShape.style.backgroundColor = "#000";
-        //rightShape.style.clipPath = "circle(50px at 128px 135px)"
         rightShape.style.shapeOutside = "circle(50px at 128px 135px)";
-        
         break;
 
       case "spell":
@@ -1044,24 +1026,16 @@
         leftShape.style.width = "128px";
         leftShape.style.height = "128px";
         leftShape.style.float = "left";
-        //leftShape.style.backgroundColor = "#000";
-        //leftShape.style.clipPath = "ellipse(38px 32px at 0 0)";
-        leftShape.style.shapeOutside = "ellipse(38px 32px at 0 0)";
+        leftShape.style.shapeOutside = len > 90
+          ? "ellipse(36px 34px at 0 -10px)"
+          : "ellipse(38px 32px at 0 0)";
         
         rightShape.style.width = "128px";
         rightShape.style.height = "128px";
         rightShape.style.float = "right";
-        //rightShape.style.backgroundColor = "#000";
-        //rightShape.style.clipPath = "ellipse(38px 32px at 128px 0)";
-        rightShape.style.shapeOutside = "ellipse(38px 32px at 128px 0)";
-
-        if(len > 90){
-          //leftShape.style.clipPath = "ellipse(36px 34px at 0 -10px)";
-          //rightShape.style.clipPath = "ellipse(36px 34px at 128px -10px)";
-          leftShape.style.shapeOutside = "ellipse(36px 34px at 0 -10px)";
-          rightShape.style.shapeOutside = "ellipse(36px 34px at 128px -10px)";
-        }
-
+        rightShape.style.shapeOutside = len > 90
+          ? "ellipse(36px 34px at 128px -10px)"
+          : "ellipse(38px 32px at 128px 0)";
         break;
 
       case "weapon":
@@ -1073,29 +1047,21 @@
         leftShape.style.width = "100px";
         leftShape.style.height = "134px";
         leftShape.style.float = "left";
-        //leftShape.style.backgroundColor = "#000";
-        //leftShape.style.clipPath = "inset(80px 66px 0 0)"
-        leftShape.style.shapeOutside = "inset(80px 66px 0 0)";
 
         rightShape.style.width = "100px";
         rightShape.style.height = "134px";
         rightShape.style.float = "right";
-        //rightShape.style.backgroundColor = "#000";
-        //rightShape.style.clipPath = "inset(80px 0 0 66px)"
-        rightShape.style.shapeOutside = "inset(80px 0 0 66px)";
         
         if(len <= 44){
-          //leftShape.style.clipPath = "inset(86px 66px 0 0)"
-          //rightShape.style.clipPath = "inset(86px 0 0 66px)"
           leftShape.style.shapeOutside = "inset(86px 66px 0 0)";
           rightShape.style.shapeOutside = "inset(86px 0 0 66px)"; 
         } else if(len > 60){
-          //leftShape.style.clipPath = "inset(80px 70px 0 0)"
-          //rightShape.style.clipPath = "inset(80px 0 0 70px)"
           leftShape.style.shapeOutside = "inset(80px 70px 0 0)";
           rightShape.style.shapeOutside = "inset(80px 0 0 70px)";
+        } else{
+          leftShape.style.shapeOutside = "inset(80px 66px 0 0)";
+          rightShape.style.shapeOutside = "inset(80px 0 0 66px)";
         }
-
         break;
       
       case "location":
@@ -1107,24 +1073,18 @@
         leftShape.style.width = "122px";
         leftShape.style.height = "122px";
         leftShape.style.float = "left";
-        //leftShape.style.backgroundColor = "#000";
-        //leftShape.style.clipPath = "ellipse(42px 56px at 0 122px)";
-        leftShape.style.shapeOutside = "ellipse(42px 56px at 0 122px)";
         
         rightShape.style.width = "122px";
         rightShape.style.height = "122px";
         rightShape.style.float = "right";
-        //rightShape.style.backgroundColor = "#000";
-        //rightShape.style.clipPath = "ellipse(42px 56px at 122px 122px)";
-        rightShape.style.shapeOutside = "ellipse(42px 56px at 122px 122px)";
 
         if(len > 78){
-          //leftShape.style.clipPath = "inset(84px 94px 0 0)"
-          //rightShape.style.clipPath = "inset(84px 0 0 94px)"
-          leftShape.style.shapeOutside = "inset(84px 94px 0 0)"
-          rightShape.style.shapeOutside = "inset(84px 0 0 94px)"  
+          leftShape.style.shapeOutside = "inset(84px 94px 0 0)";
+          rightShape.style.shapeOutside = "inset(84px 0 0 94px)";  
+        } else{
+          leftShape.style.shapeOutside = "ellipse(42px 56px at 0 122px)";
+          rightShape.style.shapeOutside = "ellipse(42px 56px at 122px 122px)";
         }
-
         break;
 
       case "hero":
@@ -1132,149 +1092,161 @@
         
         textBox.style.width = "254px";
         textBox.style.height = "128px";
-        textContent.style.fontSize = size + "px";
-        textContent.style.color = color;
-        textContent.style.lineHeight = "1.13";
-        textContent.style.whiteSpace = "pre-wrap";
         
         leftShape.style.width = "100px";
         leftShape.style.height = "128px";
         leftShape.style.float = "left";
-        //leftShape.style.backgroundColor = "#000";
-        //leftShape.style.clipPath = "inset(74px 72px 0 0)";
-        leftShape.style.shapeOutside = "inset(74px 72px 0 0)";
         
         rightShape.style.width = "100px";
         rightShape.style.height = "128px";
         rightShape.style.float = "right";
-        //rightShape.style.backgroundColor = "#000";
-        //rightShape.style.clipPath = "inset(74px 0 0 72px)";
-        rightShape.style.shapeOutside = "inset(74px 0 0 72px)";
 
         if(len <= 50 || len > 64){
-          //leftShape.style.clipPath = "inset(91px 72px 0 0)";
-          //rightShape.style.clipPath = "inset(91px 0 0 72px)";
           leftShape.style.shapeOutside = "inset(91px 72px 0 0)";
           rightShape.style.shapeOutside = "inset(91px 0 0 72px)";
+        } else{
+          leftShape.style.shapeOutside = "inset(74px 72px 0 0)";
+          rightShape.style.shapeOutside = "inset(74px 0 0 72px)";
         }
-
         break;
 
       case "power":
         x = 137, y = 434, w = 256, h = 128;
-        color = "#000";
 
         textBox.style.width = "256px";
         textBox.style.height = "128px";
-        textContent.style.fontSize = size + "px";
-        textContent.style.color = color;
-        textContent.style.lineHeight = "1.13";
-        textContent.style.whiteSpace = "pre-wrap";
 
         leftShape.style.width = "100px";
         leftShape.style.height = "128px";
         leftShape.style.float = "left";
-        //leftShape.style.backgroundColor = "#000";
-        //leftShape.style.clipPath = "ellipse(64px 64px at 0 135px)";
-        leftShape.style.shapeOutside = "ellipse(64px 64px at 0 135px)";
         
         rightShape.style.width = "100px";
         rightShape.style.height = "128px";
         rightShape.style.float = "right";
-        //rightShape.style.backgroundColor = "#000";
-        //rightShape.style.clipPath = "ellipse(64px 64px at 100px 135px)";
-        rightShape.style.shapeOutside = "ellipse(64px 64px at 100px 135px)";
 
         if(len > 72){
-          //leftShape.style.clipPath = "inset(80px 70px 0 0)";
-          //rightShape.style.clipPath = "inset(80px 0 0 70px)";
           leftShape.style.shapeOutside = "inset(80px 70px 0 0)";
           rightShape.style.shapeOutside = "inset(80px 0 0 70px)";
+        } else{
+          leftShape.style.shapeOutside = "ellipse(64px 64px at 0 135px)";
+          rightShape.style.shapeOutside = "ellipse(64px 64px at 100px 135px)";
         }
-
-        //svg.setAttribute("width", "256");
-        //svg.setAttribute("height", "128");
-        //svg.setAttribute("viewBox", "0 0 256 128");
-        //svgText.setAttribute("width", "256");
-        //svgText.setAttribute("height", "128");
+        break;
     }
 
-    const hidden = document.getElementById("hidden");
     textBox.appendChild(leftShape);
     textBox.appendChild(rightShape);
     textBox.appendChild(textContent);
-    
-    hidden.appendChild(textBox);
 
-    const oldHeight = textContent.offsetHeight;
-    const marginHeight = (h - oldHeight) / 2; 
-    textContent.style.marginTop = marginHeight + "px";
-    let newHeight = textContent.offsetHeight;
+    return { node: textBox, textContent, chosenSize, sizeIndex, x, y, w, h };
+  }
 
-    while(newHeight > h){ //避免换行导致的溢出
-      if(isMin){ //如果已经是最小字号——换言之无法避免即将到来的溢出，停止绘制
+  // 安全缩字号并垂直居中（修复原先越界崩溃与不居中问题）
+  function fitTextElement(spec){
+    const { textContent, chosenSize, h } = spec;
+    let idx = spec.sizeIndex;
+
+    while(true){
+      textContent.style.margin = "0";
+      textContent.style.transform = "";
+      textContent.style.fontSize = chosenSize[idx].size + "px";
+
+      const oldHeight = textContent.offsetHeight;
+      const marginHeight = (h - oldHeight) / 2;
+      textContent.style.marginTop = marginHeight + "px";
+      const newHeight = textContent.offsetHeight;
+
+      if(newHeight <= h){
+        if(oldHeight !== newHeight){
+          textContent.style.transform = `translateY(${(oldHeight - newHeight) / 2}px)`;
+        }
+        return true;
+      }
+
+      if(idx >= chosenSize.length - 1){
+        return false;
+      }
+      idx++;
+    }
+  }
+
+  // 编辑态实时渲染卡牌描述（纯 DOM 浮层，< 1ms，零 snapdom 卡顿、零残留）
+  function renderLiveText(){
+    const slot = textOverlayRef.value;
+    if(!slot) return;
+    isTextTooLong.value = false;
+    slot.replaceChildren();
+
+    if(!props.text || strLength(props.text) === 0){
+      return;
+    }
+
+    const spec = buildTextSpec(props.text, props.chosen.type);
+    if(!spec){
+      isTextTooLong.value = true;
+      return;
+    }
+
+    slot.style.left = `${spec.x}px`;
+    slot.style.top = `${spec.y}px`;
+    slot.style.width = `${spec.w}px`;
+    slot.style.height = `${spec.h}px`;
+    slot.appendChild(spec.node);
+
+    const fits = fitTextElement(spec);
+    if(!fits){
+      spec.node.remove();
+      isTextTooLong.value = true;
+    }
+  }
+
+  // 导出态按需光栅化卡牌描述（在 zoom:1 的 #hidden 内执行，try/finally 保证零残留）
+  async function rasterizeTextToCanvas(te, type){
+    isTextTooLong.value = false;
+    if(!te || strLength(te) === 0){
+      return null;
+    }
+
+    const spec = buildTextSpec(te, type);
+    if(!spec){
+      isTextTooLong.value = true;
+      return null;
+    }
+
+    const hidden = hiddenRef.value || document.getElementById("hidden");
+    hidden.appendChild(spec.node);
+    try{
+      if(document.fonts && document.fonts.load){
+        const plainText = spec.textContent.textContent || "";
+        const boldText = Array.from(spec.textContent.querySelectorAll("b"))
+          .map((el) => el.textContent || "")
+          .join("");
+        const loads = [];
+        if(plainText) loads.push(document.fonts.load("400 30px 'BlizzardGlobal'", plainText));
+        if(boldText) loads.push(document.fonts.load("700 30px 'BlizzardGlobal'", boldText));
+        await Promise.all(loads).catch(() => {});
+      }
+
+      const fits = fitTextElement(spec);
+      if(!fits){
         isTextTooLong.value = true;
-        return;
+        return null;
       }
-      size = chosenSize[nextIndex].size;
-      nextIndex++;
-      textContent.style.fontSize = size + "px";
-      newHeight = textContent.offsetHeight;
+
+      const canvas = await snapdom.toCanvas(spec.node, {
+        width: spec.w,
+        height: spec.h,
+        dpr: 1,
+        cache: "disabled",
+        embedFonts: true,
+        excludeFonts: {
+          families: ["Inter", "AR LisuGB Medium"]
+        }
+      });
+      return { canvas, x: spec.x, y: spec.y };
+    } finally {
+      spec.node.remove();
     }
-
-    if(oldHeight > newHeight){
-      textContent.style.transform = `translateY(${(oldHeight - newHeight) / 2}px)`;
-    } else if(oldHeight < newHeight){
-      textContent.style.transform = `translateY(-${(newHeight - oldHeight) / 2}px)`;
-    }
-    
-    const textCanvas = await snapdom.toCanvas(textBox, {
-      width: w,
-      height: h,
-      dpr: 1,
-      embedFonts: true,
-      excludeFonts: {
-        families: ["Inter", "AR LisuGB Medium"]
-      }
-    })
-    tctx.value.drawImage(textCanvas, x, y);
-
-    hidden.removeChild(textBox);
-    
-
-    /* // html2canvas solution
-    const box = document.getElementById("box"); 
-    box.style.setProperty("zoom", "1"); 
-    //html2canvas 在父元素被 zoom 或 transform: scale() 的情况下，会出现文字重叠问题。所以暂且复原，画完再缩放回去
-
-    html2canvas(textBox, {
-      backgroundColor: null, 
-      width: w, 
-      height: h, 
-      x: 0, 
-      y: 0, 
-      scale: 1
-    }).then((textCanvas) => {
-      tctx.value.drawImage(textCanvas, x, y);
-    });
-
-    box.style.setProperty("zoom", ".75");
-    hidden.removeChild(textBox);
-    */
-
-    /* // XMLSerializer solution
-    const svgStr = new XMLSerializer().serializeToString(svg);
-    const svgBlob = new Blob([svgStr], {type: "image/svg+xml;charset=utf-8"});
-    const svgURL = URL.createObjectURL(svgBlob);
-
-    const svgImg = new Image();
-    svgImg.onload = () => {
-      tctx.value.drawImage(svgImg, x, y, w, h);
-      URL.revokeObjectURL(svgURL);
-      hidden.removeChild(svg);
-    }
-    svgImg.src = svgURL;
-    */
   }
 
   function drawRace(ra, secRa, type){
@@ -1343,18 +1315,12 @@
       }
   }
 
-  const isDrawingTexts = ref(false);
-  async function drawTexts(na, co, atk, hp, te, ra, secRa, cho){
-    //串行化而不是丢弃，避免快速输入时丢帧
-    while(isDrawingTexts.value){
-      await new Promise(resolve => setTimeout(resolve, 16));
-    }
-    isDrawingTexts.value = true;
+  // 同步绘制数值与种族层（无需异步光栅化）
+  function drawStatsAndRace(co, atk, hp, ra, secRa, cho){
+    if(!tctx.value) return;
+    ensureCanvasFontLoaded(`${co}${atk}${hp}${ra}${secRa}`);
+    tctx.value.clearRect(0, 0, width.value, height.value);
 
-    try{
-      tctx.value.clearRect(0, 0, width.value, height.value);
-
-    
     if(co !== ""){
       if(cho.type !== "power"){
         if(cho.type === "location"){
@@ -1385,25 +1351,41 @@
           drawStrokedNumber(hp, 106.7, 432, 594);
         }
     }
+  }
+
+  // manual 模式下将全部文字（含卡名与描述）光栅化绘制到 #text 画布（最新优先取消）
+  async function drawTexts(na, co, atk, hp, te, ra, secRa, cho){
+    const token = ++textRenderToken;
+
+    let nameResult = null;
+    let textResult = null;
+
     if(na !== ""){
       try{
-        await drawStrokedName(na, cho.type);
+        nameResult = await rasterizeNameToCanvas(na, cho.type);
       } catch(err){
         if(props.manual) throw err;
         console.error(err);
       }
     }
+    if(token !== textRenderToken) return;
+
     if(te !== "" && strLength(te)){
       try{
-        await drawText(te, cho.type);
+        textResult = await rasterizeTextToCanvas(te, cho.type);
       } catch(err){
         if(props.manual) throw err;
         console.error(err);
       }
     }
+    if(token !== textRenderToken) return;
 
-    } finally {
-      isDrawingTexts.value = false;
+    drawStatsAndRace(co, atk, hp, ra, secRa, cho);
+    if(nameResult){
+      tctx.value.drawImage(nameResult.canvas, nameResult.x, nameResult.y);
+    }
+    if(textResult){
+      tctx.value.drawImage(textResult.canvas, textResult.x, textResult.y);
     }
   }
 
@@ -1647,6 +1629,46 @@
     return r;
   }
 
+  // 交互编辑态导出：先等待最新卡框，再按需光栅化卡名与描述并合成
+  async function composeExportCanvas(){
+    await whenReady();
+    if(pendingFramePromise){
+      await pendingFramePromise;
+    }
+
+    const r = composeCanvas();
+    if(props.manual){
+      return r;
+    }
+
+    const rctx = r.getContext("2d");
+    let nameResult = null;
+    let textResult = null;
+
+    if(props.name){
+      try{
+        nameResult = await rasterizeNameToCanvas(props.name, props.chosen.type);
+      } catch(err){
+        console.error(err);
+      }
+    }
+    if(props.text && strLength(props.text) > 0){
+      try{
+        textResult = await rasterizeTextToCanvas(props.text, props.chosen.type);
+      } catch(err){
+        console.error(err);
+      }
+    }
+
+    if(nameResult){
+      rctx.drawImage(nameResult.canvas, nameResult.x, nameResult.y);
+    }
+    if(textResult){
+      rctx.drawImage(textResult.canvas, textResult.x, textResult.y);
+    }
+    return r;
+  }
+
   function composeDataURL(type = "image/png"){
     return composeCanvas().toDataURL(type);
   }
@@ -1664,7 +1686,7 @@
     return true;
   }
 
-  //按当前 props 完整重绘一次（供渲染页 / 无头服务调用）
+  //按当前 props 完整重绘一次（供外部手动驱动调用）
   async function drawAll(){
     await whenReady();
     if(!fctx.value || !tctx.value){
@@ -1688,18 +1710,27 @@
     return true;
   }
 
-  const saveResult = () => {
-    composeBlob().then((blob) => {
+  const saveResult = async () => {
+    if(isSaving.value) return;
+    isSaving.value = true;
+    try{
+      const exportCanvas = await composeExportCanvas();
+      const blob = await new Promise((resolve) => exportCanvas.toBlob(resolve, "image/png"));
+      if(!blob) return;
+
       const resultUrl = URL.createObjectURL(blob);
       const link = document.createElement("a");
 
       link.style.display = "none";
       document.body.appendChild(link);
       link.href = resultUrl;
-      link.download = props.name;
+      link.download = props.name || "card";
       link.click();
       document.body.removeChild(link);
-    })
+      setTimeout(() => URL.revokeObjectURL(resultUrl), 1000);
+    } finally {
+      isSaving.value = false;
+    }
   }
   defineExpose({
     saveResult,
@@ -1718,6 +1749,10 @@
     <canvas id="illustration" width="540" height="670"></canvas>
     <canvas id="card" width="540" height="670"></canvas>
     <canvas id="text" width="540" height="670"></canvas>
+    <div id="live-overlay" v-if="!props.manual" aria-hidden="true">
+      <div ref="nameOverlayRef" class="overlay-slot"></div>
+      <div ref="textOverlayRef" class="overlay-slot"></div>
+    </div>
     <div>{{ illustrating }}</div>
     <div id="test"></div>
   </div>
@@ -1727,13 +1762,15 @@
     返回
   </div>
   <div id="card-background"></div>
-  <div id="hidden"></div>
+  <div id="hidden" ref="hiddenRef"></div>
 </template>
 
 <style scoped>
 
   #box{
     zoom: .75;
+    width: 540px;
+    height: 670px;
     position: absolute;
   }
   #illustration{
@@ -1750,6 +1787,21 @@
     z-index: 4;
     pointer-events: none;
   }
+  #live-overlay{
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 540px;
+    height: 670px;
+    z-index: 5;
+    pointer-events: none;
+    overflow: hidden;
+  }
+  .overlay-slot{
+    position: absolute;
+    pointer-events: none;
+    overflow: hidden;
+  }
   #card-background{
     background-color: var(--background-color);
     width: 405px;
@@ -1759,11 +1811,13 @@
   }
   #hidden{
     position: absolute;
+    top: 0;
+    left: 0;
+    width: 540px;
+    height: 670px;
     z-index: -1;
-    /*
-    top: -1000px;
-    left: -1000px;
-    */
+    opacity: 0;
+    overflow: hidden;
     pointer-events: none;
   }
   #back-button{
