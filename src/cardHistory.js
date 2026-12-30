@@ -257,3 +257,19 @@ export async function toggleHistoryFavorite(id) {
     tx.onerror = () => reject(tx.error);
   });
 }
+
+export async function deleteCardHistory(id) {
+  const db = await openHistoryDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    store.delete(id);
+
+    tx.oncomplete = () => {
+      historyVersion.value++;
+      resolve(true);
+    };
+
+    tx.onerror = () => reject(tx.error);
+  });
+}

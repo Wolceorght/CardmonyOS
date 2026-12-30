@@ -3,19 +3,29 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   MAX_HISTORY_RECORDS,
   applyHistoryCard,
+  deleteCardHistory,
   historyVersion,
   listCardHistory,
   toggleHistoryFavorite
 } from './cardHistory.js';
+import { exportStandardIllustrations } from './illustrationExport.js';
 
 const isHistoryDisplaying = ref(false);
 const isLoading = ref(false);
+const isSelectMode = ref(false);
+const isExporting = ref(false);
 const loadError = ref('');
 const records = ref([]);
+const selectedIds = ref(new Set());
 const historyContainer = ref(null);
 const thumbnailUrls = new Map();
 
-const favoriteCount = computed(() => records.value.filter((item) => item.favorite).length);
+const exportableRecords = computed(() => records.value.filter((item) => Boolean(item.illustrationBlob)));
+const selectedCount = computed(() => selectedIds.value.size);
+const isAllExportableSelected = computed(() => (
+  exportableRecords.value.length > 0 &&
+  exportableRecords.value.every((item) => selectedIds.value.has(item.id))
+));
 
 function revokeAllThumbnails() {
   for (const url of thumbnailUrls.values()) {
@@ -34,6 +44,17 @@ function getThumbnailUrl(record) {
   return url;
 }
 
+function exitSelectMode() {
+  isSelectMode.value = false;
+  selectedIds.value = new Set();
+}
+
+function enterSelectMode() {
+  if (exportableRecords.value.length === 0) return;
+  isSelectMode.value = true;
+  selectedIds.value = new Set();
+}
+
 async function loadHistory() {
   isLoading.value = true;
   loadError.value = '';
@@ -41,6 +62,15 @@ async function loadHistory() {
     const list = await listCardHistory();
     revokeAllThumbnails();
     records.value = list;
+    // 清理已不存在或无插画的勾选项
+    if (selectedIds.value.size > 0) {
+      const validIds = new Set(list.filter((item) => Boolean(item.illustrationBlob)).map((item) => item.id));
+      const next = new Set();
+      for (const id of selectedIds.value) {
+        if (validIds.has(id)) next.add(id);
+      }
+      selectedIds.value = next;
+    }
   } catch (err) {
     console.error('读取历史记录失败:', err);
     loadError.value = '无法读取本地历史记录，请检查浏览器是否禁用了 IndexedDB 或处于无痕模式';
@@ -51,6 +81,9 @@ async function loadHistory() {
 
 function setPanelVisible(visible) {
   isHistoryDisplaying.value = visible;
+  if (!visible) {
+    exitSelectMode();
+  }
   if (!historyContainer.value) return;
   if (visible) {
     historyContainer.value.style.maxHeight = '100dvh';
@@ -69,7 +102,30 @@ async function displayHistory() {
   }
 }
 
-async function onApplyCard(record) {
+function toggleSelectRecord(record) {
+  if (!record.illustrationBlob) return;
+  const next = new Set(selectedIds.value);
+  if (next.has(record.id)) {
+    next.delete(record.id);
+  } else {
+    next.add(record.id);
+  }
+  selectedIds.value = next;
+}
+
+function toggleSelectAll() {
+  if (isAllExportableSelected.value) {
+    selectedIds.value = new Set();
+  } else {
+    selectedIds.value = new Set(exportableRecords.value.map((item) => item.id));
+  }
+}
+
+async function onCardClick(record) {
+  if (isSelectMode.value) {
+    toggleSelectRecord(record);
+    return;
+  }
   await applyHistoryCard(record);
   setPanelVisible(false);
 }
@@ -85,6 +141,45 @@ async function onToggleFavorite(record) {
     }
   } catch (err) {
     console.error('切换收藏状态失败:', err);
+  }
+}
+
+async function onDeleteRecord(record) {
+  if (record.favorite) {
+    const cardName = record.cardData?.name || '未命名卡牌';
+    if (!window.confirm(`「${cardName}」已收藏锁定，确定要删除吗？`)) {
+      return;
+    }
+  }
+  try {
+    await deleteCardHistory(record.id);
+    const thumbUrl = thumbnailUrls.get(record.id);
+    if (thumbUrl) {
+      URL.revokeObjectURL(thumbUrl);
+      thumbnailUrls.delete(record.id);
+    }
+    records.value = records.value.filter((item) => item.id !== record.id);
+  } catch (err) {
+    console.error('删除历史记录失败:', err);
+  }
+}
+
+async function onExportSelected() {
+  if (isExporting.value || selectedIds.value.size === 0) return;
+  const targetRecords = records.value.filter(
+    (item) => selectedIds.value.has(item.id) && Boolean(item.illustrationBlob)
+  );
+  if (targetRecords.length === 0) return;
+
+  isExporting.value = true;
+  try {
+    await exportStandardIllustrations(targetRecords);
+    exitSelectMode();
+  } catch (err) {
+    console.error('导出标准化插画失败:', err);
+    alert('导出插画失败，请重试');
+  } finally {
+    isExporting.value = false;
   }
 }
 
@@ -108,7 +203,10 @@ function formatSavedTime(ts) {
 }
 
 function handleKeydown(e) {
-  if (e.key === 'Escape' && isHistoryDisplaying.value) {
+  if (e.key !== 'Escape' || !isHistoryDisplaying.value) return;
+  if (isSelectMode.value) {
+    exitSelectMode();
+  } else {
     setPanelVisible(false);
   }
 }
@@ -160,9 +258,50 @@ onBeforeUnmount(() => {
       </div>
 
       <div id="history-header">
-        <div id="history-title">历史记录</div>
-        <div id="history-meta">
-          {{ records.length }} / {{ MAX_HISTORY_RECORDS }}
+        <div id="history-heading">
+          <div id="history-title">历史记录</div>
+          <div id="history-meta">
+            {{ records.length }} / {{ MAX_HISTORY_RECORDS }}
+          </div>
+        </div>
+
+        <div v-if="records.length > 0" id="history-actions">
+          <template v-if="!isSelectMode">
+            <button
+              type="button"
+              class="history-action-btn"
+              :disabled="exportableRecords.length === 0"
+              :title="exportableRecords.length === 0 ? '当前没有包含插画的历史记录' : '勾选记录导出 512×512 标准化插画'"
+              @click="enterSelectMode()"
+            >
+              导出插画
+            </button>
+          </template>
+          <template v-else>
+            <button
+              type="button"
+              class="history-action-btn"
+              @click="toggleSelectAll()"
+            >
+              {{ isAllExportableSelected ? '取消全选' : '全选' }}
+            </button>
+            <button
+              type="button"
+              class="history-action-btn primary"
+              :disabled="selectedCount === 0 || isExporting"
+              @click="onExportSelected()"
+            >
+              {{ isExporting ? '导出中...' : (selectedCount > 1 ? `打包导出（${selectedCount}）` : `导出（${selectedCount}）`) }}
+            </button>
+            <button
+              type="button"
+              class="history-action-btn"
+              :disabled="isExporting"
+              @click="exitSelectMode()"
+            >
+              取消
+            </button>
+          </template>
         </div>
       </div>
 
@@ -180,28 +319,75 @@ onBeforeUnmount(() => {
           v-for="item in records"
           :key="item.id"
           class="history-card"
-          :class="{ 'is-favorite': item.favorite }"
-          title="点击应用此卡牌"
-          @click="onApplyCard(item)"
+          :class="{
+            'is-favorite': !isSelectMode && item.favorite,
+            'is-select-mode': isSelectMode,
+            'is-selected': isSelectMode && selectedIds.has(item.id),
+            'is-unexportable': isSelectMode && !item.illustrationBlob
+          }"
+          :title="isSelectMode ? (item.illustrationBlob ? '点击选择或取消' : '该卡牌没有插画') : '点击应用此卡牌'"
+          @click="onCardClick(item)"
         >
-          <button
-            type="button"
-            class="favorite-btn"
-            :class="{ active: item.favorite }"
-            :title="item.favorite ? '已收藏锁定（点击取消）' : '收藏锁定，永久存储'"
-            :aria-label="item.favorite ? '取消收藏' : '收藏锁定'"
-            @click.stop="onToggleFavorite(item)"
-          >
-            <svg viewBox="0 0 24 24" width="18" height="18" xmlns="http://www.w3.org/2000/svg">
-              <path
-                d="M12 2.5l2.93 5.94 6.56.95-4.74 4.62 1.12 6.53L12 17.45l-5.87 3.09 1.12-6.53-4.74-4.62 6.56-.95L12 2.5z"
-                :fill="item.favorite ? 'currentColor' : 'none'"
-                stroke="currentColor"
-                stroke-width="1.8"
-                stroke-linejoin="round"
-              />
-            </svg>
-          </button>
+          <template v-if="!isSelectMode">
+            <button
+              type="button"
+              class="card-icon-btn delete-btn"
+              :title="item.favorite ? '删除记录（已收藏需确认）' : '删除记录'"
+              aria-label="删除记录"
+              @click.stop="onDeleteRecord(item)"
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" xmlns="http://www.w3.org/2000/svg">
+                <path
+                  d="M5 7h14M10 11v6M14 11v6M8 7l1-3h6l1 3M7 7l1 13h8l1-13"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              class="card-icon-btn favorite-btn"
+              :class="{ active: item.favorite }"
+              :title="item.favorite ? '已收藏锁定（点击取消）' : '收藏锁定，永久存储'"
+              :aria-label="item.favorite ? '取消收藏' : '收藏锁定'"
+              @click.stop="onToggleFavorite(item)"
+            >
+              <svg viewBox="0 0 24 24" width="18" height="18" xmlns="http://www.w3.org/2000/svg">
+                <path
+                  d="M12 2.5l2.93 5.94 6.56.95-4.74 4.62 1.12 6.53L12 17.45l-5.87 3.09 1.12-6.53-4.74-4.62 6.56-.95L12 2.5z"
+                  :fill="item.favorite ? 'currentColor' : 'none'"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </button>
+          </template>
+
+          <template v-else>
+            <span
+              v-if="item.illustrationBlob"
+              class="select-check"
+              :class="{ checked: selectedIds.has(item.id) }"
+              aria-hidden="true"
+            >
+              <svg v-if="selectedIds.has(item.id)" viewBox="0 0 24 24" width="14" height="14" xmlns="http://www.w3.org/2000/svg">
+                <path
+                  d="M5 12.5l4.5 4.5L19 7.5"
+                  fill="none"
+                  stroke="#ffffff"
+                  stroke-width="2.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </span>
+            <span v-else class="no-art-badge">无插画</span>
+          </template>
 
           <div class="history-thumb-wrap">
             <img
@@ -226,6 +412,14 @@ onBeforeUnmount(() => {
       返回
     </div>
   </div>
+
+  <Teleport to="body">
+    <Transition name="export-fade">
+      <div v-if="isExporting" class="export-overlay" role="status" aria-live="polite" aria-label="正在导出插画">
+        <div class="export-spinner"></div>
+      </div>
+    </Transition>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -291,6 +485,13 @@ onBeforeUnmount(() => {
     margin-bottom: 2em;
   }
 
+  #history-heading{
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 1em;
+  }
+
   #history-title{
     width: fit-content;
     font-size: 3em;
@@ -302,6 +503,42 @@ onBeforeUnmount(() => {
     font-size: 1em;
     font-weight: 300;
     color: var(--disabled-color);
+  }
+
+  #history-actions{
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .65em;
+  }
+
+  .history-action-btn{
+    padding: .4em .95em;
+    border: 0;
+    border-bottom: 1.5px solid var(--border-color);
+    border-radius: 8px;
+    background-color: var(--background-color);
+    color: var(--shape-color);
+    font: 500 1em var(--font-family);
+    line-height: 1.4;
+    cursor: pointer;
+    transition: background-color .2s ease, color .2s ease, border-color .2s ease, opacity .2s ease;
+  }
+
+  .history-action-btn.primary{
+    color: var(--harmony-blue);
+  }
+
+  .history-action-btn:disabled{
+    color: var(--disabled-color);
+    border-bottom-color: var(--border-color);
+    opacity: .55;
+    cursor: not-allowed;
+  }
+
+  .history-action-btn:not(:disabled):active{
+    background-color: var(--hover-color);
+    border-bottom-color: var(--harmony-blue);
   }
 
   .history-empty{
@@ -339,14 +576,23 @@ onBeforeUnmount(() => {
     border-color: var(--border-color);
   }
 
-  .history-card:active{
+  .history-card.is-selected{
+    border-color: var(--harmony-blue);
     background-color: var(--hover-color);
   }
 
-  .favorite-btn{
+  .history-card.is-unexportable{
+    opacity: .42;
+    cursor: not-allowed;
+  }
+
+  .history-card:not(.is-unexportable):active{
+    background-color: var(--hover-color);
+  }
+
+  .card-icon-btn{
     position: absolute;
     top: .45em;
-    right: .45em;
     z-index: 2;
     width: 30px;
     height: 30px;
@@ -359,8 +605,21 @@ onBeforeUnmount(() => {
     background-color: var(--background-color);
     color: var(--disabled-color);
     cursor: pointer;
-    opacity: .85;
     transition: color .2s ease, background-color .2s ease, opacity .2s ease, transform .15s ease;
+  }
+
+  .card-icon-btn:active{
+    transform: scale(.92);
+  }
+
+  .delete-btn{
+    left: .45em;
+    opacity: .85;
+  }
+
+  .favorite-btn{
+    right: .45em;
+    opacity: .85;
   }
 
   .favorite-btn.active{
@@ -368,8 +627,39 @@ onBeforeUnmount(() => {
     opacity: 1;
   }
 
-  .favorite-btn:active{
-    transform: scale(.92);
+  .select-check{
+    position: absolute;
+    top: .55em;
+    left: .55em;
+    z-index: 2;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 1.5px solid var(--border-color);
+    background-color: var(--background-color);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    transition: background-color .15s ease, border-color .15s ease;
+  }
+
+  .select-check.checked{
+    background-color: var(--harmony-blue);
+    border-color: var(--harmony-blue);
+  }
+
+  .no-art-badge{
+    position: absolute;
+    top: .55em;
+    left: .55em;
+    z-index: 2;
+    padding: .15em .45em;
+    border-radius: 6px;
+    font-size: .75em;
+    font-weight: 500;
+    background-color: var(--hover-color);
+    color: var(--disabled-color);
   }
 
   .history-thumb-wrap{
@@ -438,6 +728,42 @@ onBeforeUnmount(() => {
     border-bottom: 1.5px solid var(--harmony-blue);
   }
 
+  .export-overlay{
+    position: fixed;
+    inset: 0;
+    z-index: 10000;
+    background-color: rgba(0, 0, 0, .35);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    user-select: none;
+  }
+
+  .export-spinner{
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    border: 4px solid rgba(255, 255, 255, .32);
+    border-top-color: var(--harmony-blue);
+    animation: export-spin .8s linear infinite;
+  }
+
+  @keyframes export-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .export-fade-enter-active,
+  .export-fade-leave-active{
+    transition: opacity .15s ease;
+  }
+
+  .export-fade-enter-from,
+  .export-fade-leave-to{
+    opacity: 0;
+  }
+
   @media (max-width: 1200px) {
     #history-back-button{
       width: calc(100% - 2em);
@@ -465,7 +791,32 @@ onBeforeUnmount(() => {
       color: var(--shape-color);
     }
 
-    .history-card:hover{
+    .history-action-btn:not(:disabled):hover{
+      background-color: var(--hover-color);
+    }
+
+    .history-card:not(.is-unexportable):hover{
+      background-color: var(--hover-color);
+    }
+
+    .card-icon-btn,
+    .favorite-btn.active{
+      opacity: 0;
+    }
+
+    .history-card:hover .card-icon-btn,
+    .card-icon-btn:focus-visible{
+      opacity: .9;
+    }
+
+    .history-card:hover .favorite-btn.active,
+    .favorite-btn.active:focus-visible{
+      opacity: 1;
+    }
+
+    .delete-btn:hover{
+      opacity: 1;
+      color: var(--error-color);
       background-color: var(--hover-color);
     }
 
