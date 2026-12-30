@@ -1,6 +1,6 @@
 <script setup>
   import { onMounted, onBeforeUnmount, ref, computed, watch } from 'vue';
-  import { snapdom } from '@zumer/snapdom';
+  import { rasterizeNodeWithFonts } from './exportRasterizer.js';
   import { fitIllustration } from './illustrationBounds.js';
   import { strLength } from './cardSpec.js';
 
@@ -861,7 +861,7 @@
     nameBox.style.height = `${h}px`;
 
     svgText.setAttribute("text-anchor", "middle");
-    svgText.setAttribute("font-family", "AR LisuGB Medium");
+    svgText.setAttribute("font-family", "'AR LisuGB Medium'");
     svgText.setAttribute("font-size", size + "");
     svgText.setAttribute("fill", "#fff");
     svgText.setAttribute("stroke", "#000");
@@ -897,7 +897,7 @@
     slot.appendChild(spec.node);
   }
 
-  // 导出态按需光栅化弧形卡名（在 zoom:1 的 #hidden 容器内执行，保证 1:1 尺寸且无 DOM 残留）
+  // 导出态按需光栅化弧形卡名（并行缓存字体分片 + Safari SVGImage 解码稳定校验）
   async function rasterizeNameToCanvas(str, type){
     if(!str) return null;
     if(document.fonts && document.fonts.load){
@@ -907,15 +907,12 @@
     const spec = buildNameSpec(str, type);
     hidden.appendChild(spec.node);
     try{
-      const canvas = await snapdom.toCanvas(spec.node, {
+      const canvas = await rasterizeNodeWithFonts(spec.node, {
         width: spec.w,
         height: spec.h,
-        dpr: 1,
-        cache: "disabled",
-        embedFonts: true,
-        excludeFonts: {
-          families: ["Inter", "BlizzardGlobal"]
-        }
+        fontSpecs: [
+          { family: "AR LisuGB Medium", weight: "400", text: str }
+        ]
       });
       return { canvas, x: spec.x, y: spec.y };
     } finally {
@@ -1227,11 +1224,12 @@
     const hidden = hiddenRef.value || document.getElementById("hidden");
     hidden.appendChild(spec.node);
     try{
+      const plainText = spec.textContent.textContent || "";
+      const boldText = Array.from(spec.textContent.querySelectorAll("b"))
+        .map((el) => el.textContent || "")
+        .join("");
+
       if(document.fonts && document.fonts.load){
-        const plainText = spec.textContent.textContent || "";
-        const boldText = Array.from(spec.textContent.querySelectorAll("b"))
-          .map((el) => el.textContent || "")
-          .join("");
         const loads = [];
         if(plainText) loads.push(document.fonts.load("400 30px 'BlizzardGlobal'", plainText));
         if(boldText) loads.push(document.fonts.load("700 30px 'BlizzardGlobal'", boldText));
@@ -1244,15 +1242,14 @@
         return null;
       }
 
-      const canvas = await snapdom.toCanvas(spec.node, {
+      const fontSpecs = [];
+      if(plainText) fontSpecs.push({ family: "BlizzardGlobal", weight: "400", text: plainText });
+      if(boldText) fontSpecs.push({ family: "BlizzardGlobal", weight: "700", text: boldText });
+
+      const canvas = await rasterizeNodeWithFonts(spec.node, {
         width: spec.w,
         height: spec.h,
-        dpr: 1,
-        cache: "disabled",
-        embedFonts: true,
-        excludeFonts: {
-          families: ["Inter", "AR LisuGB Medium"]
-        }
+        fontSpecs
       });
       return { canvas, x: spec.x, y: spec.y };
     } finally {
