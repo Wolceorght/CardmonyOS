@@ -1869,6 +1869,13 @@
   </div>
   <div id="card-background"></div>
   <div id="hidden" ref="hiddenRef"></div>
+  <Teleport to="body">
+    <Transition name="saving-fade">
+      <div v-if="isSaving" class="saving-overlay" role="status" aria-live="polite" aria-label="正在保存卡牌">
+        <div class="saving-spinner"></div>
+      </div>
+    </Transition>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -1969,6 +1976,42 @@
       background-color: var(--hover-color);
       color: var(--shape-color);
     }
+  }
+
+  .saving-overlay{
+    position: fixed;
+    inset: 0;
+    z-index: 10000;
+    background-color: rgba(0, 0, 0, .35);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    user-select: none;
+  }
+
+  .saving-spinner{
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    border: 4px solid rgba(255, 255, 255, .32);
+    border-top-color: var(--harmony-blue);
+    animation: saving-spin .8s linear infinite;
+  }
+
+  @keyframes saving-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .saving-fade-enter-active,
+  .saving-fade-leave-active{
+    transition: opacity .15s ease;
+  }
+
+  .saving-fade-enter-from,
+  .saving-fade-leave-to{
+    opacity: 0;
   }
 
 </style>
